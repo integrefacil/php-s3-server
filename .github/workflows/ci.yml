@@ -29,7 +29,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
-          extensions: mbstring, xml, fileinfo, ctype, iconv, tokenizer, dom, simplexml
+          extensions: mbstring, xml, fileinfo, ctype, iconv, tokenizer, dom, simplexml, pdo_sqlite, sqlite3
 
       - name: Validate composer files
         run: composer validate --strict
@@ -73,20 +73,19 @@ jobs:
         if: matrix.php == '8.5'
         run: python3 tests/e2e/full_test.py
 
-  backend-panel:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend-panel
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Run admin E2E
+        if: matrix.php == '8.5'
+        run: python3 tests/e2e/admin_test.py
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+      - name: Setup Node
+        if: matrix.php == '8.5'
+        uses: actions/setup-node@v4
         with:
-          php-version: '8.5'
-          coverage: none
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend-s3/package-lock.json
 
-      - name: Validate composer files
-        run: composer validate --strict
+      - name: Verify committed admin assets
+        if: matrix.php == '8.5'
+        # Rebuild and fail if assets/admin/ is out of date with admin-ui/.
+        run: npm ci && npm run build:admin && git diff --exit-code -- assets/admin

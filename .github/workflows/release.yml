@@ -22,7 +22,7 @@ jobs:
         with:
           php-version: '8.5'
           coverage: none
-          extensions: mbstring, xml, fileinfo, ctype, iconv, tokenizer, dom, simplexml
+          extensions: mbstring, xml, fileinfo, ctype, iconv, tokenizer, dom, simplexml, pdo_sqlite, sqlite3
 
       - name: Install dependencies
         working-directory: backend-s3
@@ -40,13 +40,17 @@ jobs:
           ARCHIVE="/tmp/${PKG_NAME}.tar.gz"
 
           # 只打包 backend-s3/，并把内容放到压缩包根目录（与独立发布包一致）。
-          # 排除测试、PHPUnit 配置、开发工具和文档。
+          # 排除测试、PHPUnit 配置、开发工具、文档和面板构建源。
+          # assets/admin/ 是编译后的面板资源，必须保留。
           git ls-files backend-s3 \
             | sed 's|^backend-s3/||' \
             | grep -v '^tests/' \
             | grep -v '^phpunit\.xml$' \
             | grep -v '^phpstan\.neon$' \
             | grep -v '^rector\.php$' \
+            | grep -v '^admin-ui/' \
+            | grep -v '^package\.json$' \
+            | grep -v '^package-lock\.json$' \
             | grep -v '\.md$' \
             > /tmp/keep.txt
 
