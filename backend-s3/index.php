@@ -38,6 +38,13 @@ ini_set('display_errors', \S3Gateway\Config::appDebug() ? '1' : '0');
 S3Gateway\Logger::init(S3Gateway\Config::logFile());
 
 set_error_handler(function($errno, $errstr, $errfile, $errline) {
+    // Honour the @ operator: PHP still calls custom handlers for suppressed
+    // diagnostics, and logging them made expected unlink() misses look like
+    // failures in the admin panel's log viewer.
+    if ((error_reporting() & $errno) === 0) {
+        return false;
+    }
+
     S3Gateway\Logger::error(sprintf("Error [%d]: %s in %s:%d", $errno, $errstr, $errfile, $errline));
     return false;
 });

@@ -113,7 +113,7 @@ def build_config(path: Path, data_dir: Path, quota_kb: int = 0) -> None:
     path.write_text(
         "[general]\n"
         f'DATA_DIR="{data_dir}"\n'
-        'APP_DEBUG="false"\n'
+        'APP_DEBUG="true"\n'
         "MAX_UPLOAD_SIZE=8192\n"
         "MAX_OBJECT_SIZE=0\n"
         'ADMIN_ENABLED="true"\n'
@@ -243,6 +243,7 @@ def main() -> int:
 
         status, _, body = client.request("GET", "/admin/objects?bucket=e2e-bucket")
         checks.check("listing shows object", b"hello.txt" in body)
+        checks.check("listing shows a real modified date", b"1970-01-01" not in body)
 
         print("Presigned link")
         status, _, body = client.request(

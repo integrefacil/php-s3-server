@@ -46,7 +46,7 @@ final class ObjectAdminController extends Controller
             $objects[] = [
                 'key' => (string)$object['key'],
                 'size' => (int)$object['size'],
-                'mtime' => (int)$object['mtime'],
+                'mtime' => (int)($object['timestamp'] ?? 0),
                 'etag' => (string)$object['etag'],
             ];
         }

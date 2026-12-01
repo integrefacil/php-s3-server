@@ -32,8 +32,8 @@ final class NativeSessionStore implements SessionStore
         ini_set('session.cookie_httponly', '1');
         ini_set('session.cookie_samesite', 'Strict');
         ini_set('session.cookie_secure', $this->secure ? '1' : '0');
-        ini_set('session.sid_length', '48');
-        ini_set('session.sid_bits_per_character', '6');
+        // session.sid_length / session.sid_bits_per_character are deprecated in
+        // PHP 8.5; the custom handler generates ids through create_sid().
         ini_set('session.gc_maxlifetime', (string)\S3Gateway\Admin\Database\SqliteSessionHandler::DEFAULT_LIFETIME);
 
         // `__Host-` requires Secure + Path=/ + no Domain. Over plain HTTP (local
