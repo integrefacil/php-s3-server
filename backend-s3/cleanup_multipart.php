@@ -15,6 +15,7 @@ require_once __DIR__ . '/bootstrap.php';
 date_default_timezone_set('UTC');
 
 use S3Gateway\Config;
+use S3Gateway\Storage\FileStorage;
 use Symfony\Component\Filesystem\Path;
 
 $ttl = Config::multipartUploadTtl();
@@ -25,6 +26,7 @@ if (!is_dir($dataDir)) {
     exit(0);
 }
 
+$storage = new FileStorage();
 $now = time();
 $removedCount = 0;
 $freedBytes = 0;
@@ -49,7 +51,9 @@ foreach (glob($dataDir . '/*', GLOB_ONLYDIR) as $bucketDir) {
         }
 
         $size = dirSize($uploadDir);
-        if (removeDir($uploadDir)) {
+        $storage->abortMultipartUpload($bucket, $uploadId);
+
+        if (!is_dir($uploadDir)) {
             $removedCount++;
             $freedBytes += $size;
             echo "Removed expired upload: {$bucket}/{$uploadId} (age: " . ($now - $mtime) . "s)\n";
@@ -83,22 +87,6 @@ function newestMtime(string $dir): int
         }
     }
     return $newest;
-}
-
-function removeDir(string $dir): bool
-{
-    $files = new \RecursiveIteratorIterator(
-        new \RecursiveDirectoryIterator($dir, \RecursiveDirectoryIterator::SKIP_DOTS),
-        \RecursiveIteratorIterator::CHILD_FIRST
-    );
-    foreach ($files as $file) {
-        if ($file->isDir()) {
-            @rmdir($file->getRealPath());
-        } else {
-            @unlink($file->getRealPath());
-        }
-    }
-    return @rmdir($dir);
 }
 
 function formatBytes(int $bytes): string

@@ -592,7 +592,9 @@ class Authenticator
      */
     public function checkEarlyRequestSize(): void
     {
-        $contentLength = $this->request->getHeader('Content-Length');
+        // aws-chunked framing makes Content-Length larger than the payload.
+        $contentLength = $this->request->getHeader('X-Amz-Decoded-Content-Length')
+            ?? $this->request->getHeader('Content-Length');
         if ($contentLength === null) {
             return;
         }

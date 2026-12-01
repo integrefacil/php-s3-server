@@ -39,6 +39,10 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ACCESS_KEY_ID = "test-full-access-key"
 SECRET_KEY = "test-full-secret-key"
+QUOTA_ACCESS_KEY_ID = "test-quota-key"
+QUOTA_SECRET_KEY = "test-quota-secret-key"
+INODE_ACCESS_KEY_ID = "test-inode-key"
+INODE_SECRET_KEY = "test-inode-secret-key"
 RESTRICTED_ACCESS_KEY_ID = "test-restricted-key"
 RESTRICTED_SECRET_KEY = "test-restricted-secret-key"
 REGION = "us-east-1"
@@ -51,10 +55,13 @@ TEST_COPY_KEY = "copied-object.txt"
 TEST_MULTIPART_KEY = "multipart-object.bin"
 PART_DATA_1 = b"A" * (1024 * 100)  # 100 KB
 PART_DATA_2 = b"B" * (1024 * 100)  # 100 KB
+MAX_UPLOAD_KB = 150  # per-request/part limit; multipart must be able to exceed it
 
 # ACL 安全测试：受限 key 只允许访问 restricted-* bucket
 RESTRICTED_BUCKET_NAME = f"restricted-{int(time.time())}"
 SECRET_BUCKET_NAME = f"secret-{int(time.time())}"
+QUOTA_BUCKET_NAME = f"quota-{int(time.time())}"
+INODE_BUCKET_NAME = f"inode-{int(time.time())}"
 
 # ─── 颜色输出 ────────────────────────────────────────────────────────
 
@@ -119,7 +126,7 @@ class ServerManager:
         config_content = f"""[general]
 DATA_DIR={self.tmp_data_dir}
 APP_DEBUG=false
-MAX_UPLOAD_SIZE=102400
+MAX_UPLOAD_SIZE={MAX_UPLOAD_KB}
 LIST_BUCKETS_CACHE_TIMEOUT=0
 
 [keys.{ACCESS_KEY_ID}]
@@ -129,6 +136,16 @@ allowed_buckets=*
 [keys.{RESTRICTED_ACCESS_KEY_ID}]
 secret_key={RESTRICTED_SECRET_KEY}
 allowed_buckets={RESTRICTED_BUCKET_NAME}
+
+[keys.{QUOTA_ACCESS_KEY_ID}]
+secret_key={QUOTA_SECRET_KEY}
+allowed_buckets={QUOTA_BUCKET_NAME}
+storage_quota=150
+
+[keys.{INODE_ACCESS_KEY_ID}]
+secret_key={INODE_SECRET_KEY}
+allowed_buckets={INODE_BUCKET_NAME}
+max_objects=2
 """
         self.config_path.write_text(config_content, encoding="utf-8")
         print(f"临时配置写入: {self.config_path}")
@@ -574,6 +591,11 @@ def test_multipart_upload(s3, bucket_name):
             ok(f"get_object(multipart) 内容一致  size={len(body)}")
         else:
             fail("get_object(multipart) 内容不一致", f"got {len(body)} expected {len(expected)}")
+
+        if len(expected) > MAX_UPLOAD_KB * 1024:
+            ok(f"multipart 最终对象超过 MAX_UPLOAD_SIZE ({len(expected)} > {MAX_UPLOAD_KB * 1024})")
+        else:
+            fail("multipart 测试未覆盖 MAX_UPLOAD_SIZE 超限场景")
     except Exception as e:
         fail("get_object(multipart)", str(e))
 
@@ -987,6 +1009,85 @@ def test_acl_security(s3, endpoint):
         pass
 
 
+def test_storage_limits(s3, endpoint):
+    """Per-key byte/object quotas (non-standard extensions)."""
+    section("Storage limits")
+
+    quota = make_client(endpoint, QUOTA_ACCESS_KEY_ID, QUOTA_SECRET_KEY)
+    inode = make_client(endpoint, INODE_ACCESS_KEY_ID, INODE_SECRET_KEY)
+
+    try:
+        s3.create_bucket(Bucket=QUOTA_BUCKET_NAME)
+        s3.create_bucket(Bucket=INODE_BUCKET_NAME)
+    except Exception as e:
+        fail("storage limits setup", str(e))
+        return
+
+    # Byte quota: 150 KB.
+    try:
+        body = b"Q" * (100 * 1024)
+        quota.put_object(Bucket=QUOTA_BUCKET_NAME, Key="first.bin", Body=body)
+        ok("quota: first 100 KB object accepted")
+
+        try:
+            quota.put_object(Bucket=QUOTA_BUCKET_NAME, Key="second.bin", Body=body)
+            fail("quota: second 100 KB object should be rejected")
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "QuotaExceeded":
+                ok("quota: second object → QuotaExceeded (403)")
+            else:
+                fail("quota: wrong error", e.response["Error"]["Code"])
+
+        # Overwrite credits the replaced bytes: 140 KB still fits in 150 KB.
+        quota.put_object(Bucket=QUOTA_BUCKET_NAME, Key="first.bin", Body=b"Q" * (140 * 1024))
+        ok("quota: overwrite credits the replaced object")
+
+        quota.delete_object(Bucket=QUOTA_BUCKET_NAME, Key="first.bin")
+        quota.put_object(Bucket=QUOTA_BUCKET_NAME, Key="third.bin", Body=body)
+        ok("quota: delete releases bytes")
+    except Exception as e:
+        fail("quota enforcement", str(e))
+
+    # Object/inode cap: 2 objects.
+    try:
+        inode.put_object(Bucket=INODE_BUCKET_NAME, Key="a.txt", Body=b"a")
+        inode.put_object(Bucket=INODE_BUCKET_NAME, Key="b.txt", Body=b"b")
+        ok("inode: two objects accepted")
+
+        try:
+            inode.put_object(Bucket=INODE_BUCKET_NAME, Key="c.txt", Body=b"c")
+            fail("inode: third object should be rejected")
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "QuotaExceeded":
+                ok("inode: third object → QuotaExceeded (403)")
+            else:
+                fail("inode: wrong error", e.response["Error"]["Code"])
+
+        inode.put_object(Bucket=INODE_BUCKET_NAME, Key="a.txt", Body=b"replaced")
+        inode.delete_object(Bucket=INODE_BUCKET_NAME, Key="a.txt")
+        inode.put_object(Bucket=INODE_BUCKET_NAME, Key="c.txt", Body=b"c")
+        ok("inode: overwrite/delete release slots")
+    except Exception as e:
+        fail("inode enforcement", str(e))
+
+    # Cleanup with the unrestricted key.
+    for key in ("first.bin", "second.bin", "third.bin"):
+        try:
+            s3.delete_object(Bucket=QUOTA_BUCKET_NAME, Key=key)
+        except Exception:
+            pass
+    for key in ("a.txt", "b.txt", "c.txt"):
+        try:
+            s3.delete_object(Bucket=INODE_BUCKET_NAME, Key=key)
+        except Exception:
+            pass
+    for bucket in (QUOTA_BUCKET_NAME, INODE_BUCKET_NAME):
+        try:
+            s3.delete_bucket(Bucket=bucket)
+        except Exception:
+            pass
+
+
 def main():
     print(f"{CYAN}╔══════════════════════════════════════════╗{RESET}")
     print(f"{CYAN}║   PHP S3 Gateway — 全 API 实测脚本      ║{RESET}")
@@ -1014,6 +1115,7 @@ def main():
             test_content_etag(s3, bucket_name)
             test_error_cases(s3)
             test_acl_security(s3, endpoint)
+            test_storage_limits(s3, endpoint)
 
             # 清理：删除测试 bucket 中的所有对象，然后删除 bucket
             section("清理")

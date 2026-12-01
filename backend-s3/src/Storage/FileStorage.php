@@ -14,11 +14,17 @@ class FileStorage
 
     private readonly PathResolver $pathResolver;
     private readonly MetaReader $metaReader;
+    private readonly UsageStore $usage;
+    private readonly DiskGuard $disk;
 
-    public function __construct()
+    public function __construct(?UsageStore $usage = null, ?DiskGuard $disk = null)
     {
         $this->pathResolver = new PathResolver();
         $this->metaReader = new MetaReader($this->pathResolver);
+        $dataDir = $this->pathResolver->getDataDir();
+        $this->usage = $usage ?? new UsageStore($dataDir);
+        $this->disk = $disk ?? new DiskGuard($dataDir);
+        $this->usage->ensureInitialized();
     }
 
     public function getPathResolver(): PathResolver
@@ -29,6 +35,16 @@ class FileStorage
     public function getMetaReader(): MetaReader
     {
         return $this->metaReader;
+    }
+
+    public function getUsageStore(): UsageStore
+    {
+        return $this->usage;
+    }
+
+    public function getDiskGuard(): DiskGuard
+    {
+        return $this->disk;
     }
 
     public function listBuckets(): array
@@ -329,7 +345,12 @@ class FileStorage
         $items = array_values(array_diff($items, ['.', '..', '.multipart']));
 
         // Only delete when no business entries remain.
-        return count($items) === 0 && @rmdir($bucketPath);
+        $deleted = count($items) === 0 && @rmdir($bucketPath);
+        if ($deleted) {
+            $this->usage->removeBucket($bucket);
+        }
+
+        return $deleted;
     }
 
     public function bucketExists(string $bucket): bool
@@ -400,6 +421,11 @@ class FileStorage
             return null;
         }
 
+        // Existing object size is needed for byte counters and quota credits.
+        clearstatcache(true, $filePath);
+        $replaced = is_file($filePath);
+        $oldBytes = $replaced ? (int)filesize($filePath) : 0;
+
         // Atomic write: temp file in the same directory, then rename.
         $tempPath = $filePath . '.' . bin2hex(random_bytes(4)) . '.tmp';
         $fp = @fopen($tempPath, 'wb');
@@ -413,8 +439,9 @@ class FileStorage
 
         try {
             $streamSource(function (string $chunk) use ($fp, $hashContext, &$totalBytes): void {
+                $this->disk->tick(strlen($chunk));
                 if (fwrite($fp, $chunk) === false) {
-                    throw new \RuntimeException('Failed to write object temp file');
+                    throw $this->writeFailure();
                 }
                 hash_update($hashContext, $chunk);
                 $totalBytes += strlen($chunk);
@@ -438,6 +465,7 @@ class FileStorage
             return null;
         }
 
+        $this->usage->recordObjectWrite($bucket, $oldBytes, $replaced, $totalBytes);
         $this->invalidateScanCache($bucket);
 
         return [
@@ -460,6 +488,16 @@ class FileStorage
             return false;
         }
 
+        clearstatcache(true, $sourcePath);
+        clearstatcache(true, $destPath);
+        $sourceSize = filesize($sourcePath);
+        if ($sourceSize === false) {
+            return false;
+        }
+        $sourceBytes = $sourceSize;
+        $replaced = is_file($destPath);
+        $oldBytes = $replaced ? (int)filesize($destPath) : 0;
+
         // Atomic copy: copy to a sibling temp file, then rename over the
         // destination. A plain copy() would expose a partially-written object
         // to concurrent readers.
@@ -474,6 +512,7 @@ class FileStorage
             return false;
         }
 
+        $this->usage->recordObjectWrite($destBucket, $oldBytes, $replaced, $sourceBytes);
         $this->invalidateScanCache($destBucket);
 
         return true;
@@ -483,13 +522,17 @@ class FileStorage
     {
         $filePath = $this->pathResolver->objectPath($bucket, $key);
 
-        if (!file_exists($filePath)) {
+        if (!is_file($filePath)) {
             return false;
         }
+
+        clearstatcache(true, $filePath);
+        $bytes = (int)filesize($filePath);
 
         $result = @unlink($filePath);
 
         if ($result) {
+            $this->usage->recordObjectDelete($bucket, $bytes);
             $this->invalidateScanCache($bucket);
             $this->cleanupEmptyDirectories($bucket, dirname($filePath));
         }
@@ -586,6 +629,10 @@ class FileStorage
         }
 
         $partPath = $this->pathResolver->partPath($bucket, $uploadId, $partNumber);
+        clearstatcache(true, $partPath);
+        $replaced = is_file($partPath);
+        $oldBytes = $replaced ? (int)filesize($partPath) : 0;
+
         $tempPath = $partPath . '.' . bin2hex(random_bytes(4)) . '.tmp';
         $fp = @fopen($tempPath, 'wb');
         if ($fp === false) {
@@ -598,8 +645,9 @@ class FileStorage
 
         try {
             $streamSource(function (string $chunk) use ($fp, $hashContext, &$totalBytes): void {
+                $this->disk->tick(strlen($chunk));
                 if (fwrite($fp, $chunk) === false) {
-                    throw new \RuntimeException('Failed to write part temp file');
+                    throw $this->writeFailure();
                 }
                 hash_update($hashContext, $chunk);
                 $totalBytes += strlen($chunk);
@@ -623,6 +671,8 @@ class FileStorage
             return null;
         }
 
+        $this->usage->recordPartWrite($bucket, $oldBytes, $replaced, $totalBytes);
+
         return [
             'number' => $partNumber,
             'size' => $totalBytes,
@@ -644,8 +694,13 @@ class FileStorage
      * for the filesystem-only design.
      */
     #[\NoDiscard]
-    public function completeMultipartUpload(string $bucket, string $key, string $uploadId, array $parts): ?array
-    {
+    public function completeMultipartUpload(
+        string $bucket,
+        string $key,
+        string $uploadId,
+        array $parts,
+        ?int $maxObjectSize = null
+    ): ?array {
         $uploadDir = $this->pathResolver->multipartPath($bucket, $uploadId);
         $filePath = $this->pathResolver->objectPath($bucket, $key);
 
@@ -656,6 +711,11 @@ class FileStorage
         if (!$this->pathResolver->ensureParentDir($filePath)) {
             return null;
         }
+
+        clearstatcache(true, $filePath);
+        $replaced = is_file($filePath);
+        $oldBytes = $replaced ? (int)filesize($filePath) : 0;
+        $partCount = count($parts);
 
         // Serialize concurrent completions of the same upload.
         $lockFp = @fopen($uploadDir . '/.lock', 'c');
@@ -706,7 +766,10 @@ class FileStorage
                     while (!feof($partFp)) {
                         $buffer = fread($partFp, self::STREAM_BUFFER_SIZE);
                         if ($buffer !== false && $buffer !== '') {
-                            fwrite($fp, $buffer);
+                            $this->disk->tick(strlen($buffer));
+                            if (fwrite($fp, $buffer) === false) {
+                                throw $this->writeFailure();
+                            }
                             hash_update($partHashContext, $buffer);
                             hash_update($finalHashContext, $buffer);
                         }
@@ -739,9 +802,10 @@ class FileStorage
                 return null;
             }
 
-            if (Config::maxUploadSize() > 0 && $finalSize > Config::maxUploadSize()) {
+            $objectLimit = $maxObjectSize ?? Config::maxObjectSize();
+            if ($objectLimit > 0 && $finalSize > $objectLimit) {
                 @unlink($tempPath);
-                throw S3Exception::entityTooLarge($finalSize, Config::maxUploadSize());
+                throw S3Exception::entityTooLarge($finalSize, $objectLimit);
             }
 
             if (!@rename($tempPath, $filePath)) {
@@ -749,7 +813,12 @@ class FileStorage
                 return null;
             }
 
-            $this->safeDeleteDirectory($uploadDir);
+            $this->usage->recordObjectWrite($bucket, $oldBytes, $replaced, $finalSize);
+            // Keep the pending counters when cleanup fails (they stay on disk);
+            // overcounting is safer than letting a failed cleanup bypass quota.
+            if ($this->safeDeleteDirectory($uploadDir)) {
+                $this->usage->recordPartsRemoved($bucket, $totalBytesWritten, $partCount);
+            }
 
             $this->invalidateScanCache($bucket);
 
@@ -763,9 +832,15 @@ class FileStorage
                 'etag' => $etag,
             ];
         } catch (S3Exception $e) {
+            if (is_resource($fp)) {
+                @fclose($fp);
+            }
+            @unlink($tempPath);
             throw $e;
         } catch (\Exception $e) {
-            fclose($fp);
+            if (is_resource($fp)) {
+                @fclose($fp);
+            }
             @unlink($tempPath);
             Logger::error('FileStorage::completeMultipartUpload error: ' . $e->getMessage());
             return null;
@@ -780,7 +855,10 @@ class FileStorage
         $uploadDir = $this->pathResolver->multipartPath($bucket, $uploadId);
 
         if (file_exists($uploadDir)) {
-            $this->safeDeleteDirectory($uploadDir);
+            $pending = $this->partUsage($uploadDir);
+            if ($this->safeDeleteDirectory($uploadDir)) {
+                $this->usage->recordPartsRemoved($bucket, $pending['bytes'], $pending['parts']);
+            }
         }
 
         return true;
@@ -794,13 +872,70 @@ class FileStorage
             return;
         }
 
-        $this->safeDeleteDirectory($multipartBaseDir);
+        $bytes = 0;
+        $parts = 0;
+        foreach (glob($multipartBaseDir . '/*', GLOB_ONLYDIR) ?: [] as $uploadDir) {
+            $pending = $this->partUsage($uploadDir);
+            $bytes += $pending['bytes'];
+            $parts += $pending['parts'];
+        }
+
+        if ($this->safeDeleteDirectory($multipartBaseDir) && $parts > 0) {
+            $this->usage->recordPartsRemoved($bucket, $bytes, $parts);
+        }
     }
 
     public function createMultipartUpload(string $bucket, string $uploadId): bool
     {
         $uploadDir = $this->pathResolver->multipartPath($bucket, $uploadId);
         return $this->pathResolver->ensureDir($uploadDir);
+    }
+
+    /**
+     * @return array{bytes:int,parts:int}
+     */
+    private function partUsage(string $uploadDir): array
+    {
+        $bytes = 0;
+        $parts = 0;
+
+        $items = @scandir($uploadDir);
+        if ($items === false) {
+            return ['bytes' => 0, 'parts' => 0];
+        }
+
+        foreach ($items as $item) {
+            if (!ctype_digit($item)) {
+                continue;
+            }
+
+            $path = $uploadDir . '/' . $item;
+            clearstatcache(true, $path);
+            $size = @filesize($path);
+            if ($size === false) {
+                continue;
+            }
+
+            $bytes += $size;
+            $parts++;
+        }
+
+        return ['bytes' => $bytes, 'parts' => $parts];
+    }
+
+    /**
+     * Translate a failed write into InsufficientStorage when the free-space
+     * reserve is the likely cause; otherwise keep the generic failure.
+     */
+    private function writeFailure(): \Throwable
+    {
+        try {
+            $this->disk->assertCanWrite();
+        } catch (S3Exception $e) {
+            return $e;
+        }
+
+        return new \RuntimeException('Failed to write temp file');
     }
 
     private function safeDeleteDirectory(string $dir): bool

@@ -9,11 +9,15 @@ use S3Gateway\Exception\S3Exception;
 use S3Gateway\Http\Request;
 use S3Gateway\Http\Response;
 use S3Gateway\Storage\FileStorage;
+use S3Gateway\Storage\QuotaGuard;
 
 class ObjectController
 {
-    public function __construct(private readonly FileStorage $storage)
+    private readonly QuotaGuard $quota;
+
+    public function __construct(private readonly FileStorage $storage, ?QuotaGuard $quota = null)
     {
+        $this->quota = $quota ?? new QuotaGuard($storage->getUsageStore());
     }
 
     public function putObject(Request $request, Response $response, string $accessKeyId): void
@@ -40,12 +44,28 @@ class ObjectController
             return;
         }
 
-        // Stream the body to disk with the per-key/global budget enforced
-        // while reading; hash the payload in the same pass for verification.
-        $maxSize = Config::getFileMaxSize($accessKeyId);
-        if ($maxSize <= 0) {
-            $maxSize = Config::maxUploadSize();
+        // Project the write against the per-key quota and the per-object
+        // limits before reading the body. The chosen budget is enforced while
+        // streaming, so a forged Content-Length cannot bypass it.
+        $destPath = $this->storage->getPathResolver()->objectPath($bucket, $key);
+        clearstatcache(true, $destPath);
+        $replaced = is_file($destPath);
+        $oldBytes = $replaced ? (int)filesize($destPath) : 0;
+
+        $this->quota->assertObjects($accessKeyId, $replaced ? 0 : 1);
+        $maxSize = $this->quota->maxUploadBytes($accessKeyId, $oldBytes);
+
+        // aws-chunked includes framing in Content-Length; the decoded length is
+        // the real payload size.
+        $declared = $request->getHeader('X-Amz-Decoded-Content-Length')
+            ?? $request->getHeader('Content-Length');
+        if ($declared !== null) {
+            $this->quota->assertDeclaredSize($accessKeyId, (int)$declared, $oldBytes);
         }
+
+        $this->storage->getDiskGuard()->assertCanWrite(
+            $declared !== null ? (int)$declared : 0
+        );
 
         $sha256Context = hash_init('sha256');
 
@@ -114,11 +134,26 @@ class ObjectController
         $sourcePath = $this->storage->getPathResolver()->objectPath($sourceBucket, $sourceKey);
         $destPath = $this->storage->getPathResolver()->objectPath($destBucket, $destKey);
 
-        if (!file_exists($sourcePath)) {
+        if (!is_file($sourcePath)) {
             throw S3Exception::noSuchKey($copySource);
         }
 
+        // COPY has no request body: bound it by the object limits and quota,
+        // not by MAX_UPLOAD_SIZE.
+        clearstatcache(true, $sourcePath);
+        clearstatcache(true, $destPath);
+        $sourceBytes = (int)filesize($sourcePath);
+        $replaced = is_file($destPath);
+        $oldBytes = $replaced ? (int)filesize($destPath) : 0;
+
+        $this->quota->assertDeclaredSize($accessKeyId, $sourceBytes, $oldBytes, false);
+        $this->quota->assertObjects($accessKeyId, $replaced ? 0 : 1);
+        $this->storage->getDiskGuard()->assertCanWrite($sourceBytes);
+
         if (!$this->storage->copyObject($sourceBucket, $sourceKey, $destBucket, $destKey)) {
+            // copy() reports a generic failure; surface a 507 when the disk
+            // reserve is the likely cause.
+            $this->storage->getDiskGuard()->assertCanWrite();
             throw S3Exception::internalError('Failed to copy object', "/{$destBucket}/{$destKey}");
         }
 

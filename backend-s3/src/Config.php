@@ -71,7 +71,7 @@ class Config
                         $accessKey = [
                             'secret_key' => $value['secret_key'],
                             'allowed_buckets' => ['*'],
-                            'file_max_size' => 0
+                            'file_max_size' => 0,
                         ];
 
                         if (isset($value['allowed_buckets'])) {
@@ -85,6 +85,17 @@ class Config
                         if (isset($value['file_max_size'])) {
                             // Integer KB only.
                             $accessKey['file_max_size'] = (int)$value['file_max_size'] * 1024;
+                        }
+
+                        // Non-standard per-key limits. The key is only set when
+                        // present so an omitted option inherits the global
+                        // default, while an explicit 0 means "unlimited".
+                        if (isset($value['storage_quota'])) {
+                            $accessKey['storage_quota'] = (int)$value['storage_quota'] * 1024;
+                        }
+
+                        if (isset($value['max_objects'])) {
+                            $accessKey['max_objects'] = (int)$value['max_objects'];
                         }
 
                         self::$accessKeys[$accessKeyId] = $accessKey;
@@ -144,6 +155,44 @@ class Config
         return (int)self::get('MAX_UPLOAD_SIZE', self::DEFAULT_MAX_UPLOAD_KB) * 1024;
     }
 
+    /**
+     * Maximum size of a whole object in bytes, independent from the
+     * per-request/per-part MAX_UPLOAD_SIZE. Reads MAX_OBJECT_SIZE (unit KB,
+     * default 0 = no limit). This is what allows multipart uploads larger than
+     * a single request.
+     */
+    public static function maxObjectSize(): int
+    {
+        return max(0, (int)self::get('MAX_OBJECT_SIZE', 0) * 1024);
+    }
+
+    /**
+     * Default per-key storage quota in bytes. Reads STORAGE_QUOTA (unit KB,
+     * default 0 = no limit). A key-level `storage_quota` overrides it.
+     */
+    public static function storageQuota(): int
+    {
+        return max(0, (int)self::get('STORAGE_QUOTA', 0) * 1024);
+    }
+
+    /**
+     * Default per-key object (inode) cap. Reads MAX_OBJECTS (default 0 = no
+     * limit). A key-level `max_objects` overrides it.
+     */
+    public static function maxObjects(): int
+    {
+        return max(0, (int)self::get('MAX_OBJECTS', 0));
+    }
+
+    /**
+     * Free disk space that must remain available on the data filesystem.
+     * Reads MIN_FREE_SPACE (unit KB, default 0 = disabled).
+     */
+    public static function minFreeSpace(): int
+    {
+        return max(0, (int)self::get('MIN_FREE_SPACE', 0) * 1024);
+    }
+
     public static function multipartUploadTtl(): int
     {
         return (int)self::get('MULTIPART_UPLOAD_TTL', self::DEFAULT_MULTIPART_UPLOAD_TTL);
@@ -187,6 +236,50 @@ class Config
         }
 
         return self::$accessKeys[$accessKeyId]['file_max_size'] ?? 0;
+    }
+
+    /**
+     * Buckets the key is allowed to use. Returns ['*'] for unrestricted keys.
+     *
+     * @return list<string>
+     */
+    public static function getAllowedBuckets(string $accessKeyId): array
+    {
+        self::load();
+        if (!isset(self::$accessKeys[$accessKeyId])) {
+            return [];
+        }
+
+        $buckets = self::$accessKeys[$accessKeyId]['allowed_buckets'] ?? [];
+
+        return is_array($buckets) ? array_values($buckets) : [];
+    }
+
+    /**
+     * Per-key storage quota in bytes. Falls back to STORAGE_QUOTA; 0 means no
+     * limit.
+     */
+    public static function getStorageQuota(string $accessKeyId): int
+    {
+        self::load();
+        if (isset(self::$accessKeys[$accessKeyId]['storage_quota'])) {
+            return max(0, (int)self::$accessKeys[$accessKeyId]['storage_quota']);
+        }
+
+        return self::storageQuota();
+    }
+
+    /**
+     * Per-key object (inode) cap. Falls back to MAX_OBJECTS; 0 means no limit.
+     */
+    public static function getMaxObjects(string $accessKeyId): int
+    {
+        self::load();
+        if (isset(self::$accessKeys[$accessKeyId]['max_objects'])) {
+            return max(0, (int)self::$accessKeys[$accessKeyId]['max_objects']);
+        }
+
+        return self::maxObjects();
     }
 
     /**

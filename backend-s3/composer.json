@@ -33,6 +33,7 @@
     "scripts": {
         "test": "@php vendor/bin/phpunit",
         "test:e2e": "python3 tests/e2e/full_test.py",
+        "usage:reconcile": "@php reconcile_usage.php",
         "analyse": "@php vendor/bin/phpstan analyse --no-progress",
         "rector": "@php vendor/bin/rector process --dry-run --no-progress-bar",
         "check": [

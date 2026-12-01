@@ -256,7 +256,11 @@ class Router
         }
 
         if ($this->request->hasQueryParam('uploadId')) {
-            $this->multipartController->completeMultipartUpload($this->request, $this->response);
+            $this->multipartController->completeMultipartUpload(
+                $this->request,
+                $this->response,
+                $this->accessKeyId
+            );
             return;
         }
 

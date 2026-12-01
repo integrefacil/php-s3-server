@@ -9,11 +9,15 @@ use S3Gateway\Exception\S3Exception;
 use S3Gateway\Http\Request;
 use S3Gateway\Http\Response;
 use S3Gateway\Storage\FileStorage;
+use S3Gateway\Storage\QuotaGuard;
 
 class MultipartController
 {
-    public function __construct(private readonly FileStorage $storage)
+    private readonly QuotaGuard $quota;
+
+    public function __construct(private readonly FileStorage $storage, ?QuotaGuard $quota = null)
     {
+        $this->quota = $quota ?? new QuotaGuard($storage->getUsageStore());
     }
 
     public function createMultipartUpload(Request $request, Response $response): void
@@ -72,11 +76,24 @@ class MultipartController
             throw S3Exception::noSuchUpload("/{$bucket}/{$key}");
         }
 
-        // Stream the part with the per-key/global budget; hash in the same pass.
-        $maxSize = Config::getFileMaxSize($accessKeyId);
-        if ($maxSize <= 0) {
-            $maxSize = Config::maxUploadSize();
+        // Stream the part with the per-key/quota budget; hash in the same pass.
+        $partPath = $this->storage->getPathResolver()->partPath($bucket, $uploadId, $partNumber);
+        clearstatcache(true, $partPath);
+        $replaced = is_file($partPath);
+        $oldBytes = $replaced ? (int)filesize($partPath) : 0;
+
+        $this->quota->assertObjects($accessKeyId, $replaced ? 0 : 1);
+        $maxSize = $this->quota->maxUploadBytes($accessKeyId, $oldBytes);
+
+        $declared = $request->getHeader('X-Amz-Decoded-Content-Length')
+            ?? $request->getHeader('Content-Length');
+        if ($declared !== null) {
+            $this->quota->assertDeclaredSize($accessKeyId, (int)$declared, $oldBytes);
         }
+
+        $this->storage->getDiskGuard()->assertCanWrite(
+            $declared !== null ? (int)$declared : 0
+        );
 
         $sha256Context = hash_init('sha256');
 
@@ -135,7 +152,7 @@ class MultipartController
             ->send();
     }
 
-    public function completeMultipartUpload(Request $request, Response $response): void
+    public function completeMultipartUpload(Request $request, Response $response, string $accessKeyId = ''): void
     {
         $bucket = $request->getBucket();
         $key = $request->getKey();
@@ -185,14 +202,42 @@ class MultipartController
         // Existence is pre-checked here for a fast, specific error; the
         // content-level ETag verification happens inside the storage layer
         // while parts are assembled (single read per part).
+        $partBytes = 0;
         foreach (array_keys($parts) as $partNumber) {
             $partPath = $this->storage->getPathResolver()->partPath($bucket, $uploadId, $partNumber);
             if (!file_exists($partPath)) {
                 throw S3Exception::invalidPart("Part file missing: {$partNumber}", "/{$bucket}/{$key}");
             }
+
+            clearstatcache(true, $partPath);
+            $partBytes += (int)filesize($partPath);
         }
 
-        $result = $this->storage->completeMultipartUpload($bucket, $key, $uploadId, $parts);
+        // Validate the final object against the per-object limits and the
+        // per-key quota before assembling/copying any bytes.
+        $objectPath = $this->storage->getPathResolver()->objectPath($bucket, $key);
+        clearstatcache(true, $objectPath);
+        $replaced = is_file($objectPath);
+        $oldBytes = $replaced ? (int)filesize($objectPath) : 0;
+        $partCount = count($parts);
+
+        $this->quota->assertBytes($accessKeyId, $partBytes, $oldBytes, $partBytes);
+        $this->quota->assertObjects($accessKeyId, $replaced ? 0 : 1, $partCount);
+
+        $maxObjectSize = $this->effectiveObjectLimit($accessKeyId);
+        if ($maxObjectSize > 0 && $partBytes > $maxObjectSize) {
+            throw S3Exception::entityTooLarge($partBytes, $maxObjectSize);
+        }
+
+        $this->storage->getDiskGuard()->assertCanWrite($partBytes);
+
+        $result = $this->storage->completeMultipartUpload(
+            $bucket,
+            $key,
+            $uploadId,
+            $parts,
+            $maxObjectSize
+        );
         if ($result === null) {
             throw S3Exception::internalError('Failed to complete multipart upload', "/{$bucket}/{$key}");
         }
@@ -209,6 +254,27 @@ class MultipartController
             ->setHeader('Content-Type', 'application/xml')
             ->setBody($xml)
             ->send();
+    }
+
+    /**
+     * Whole-object limit: the tighter of MAX_OBJECT_SIZE and file_max_size.
+     * 0 means unlimited.
+     */
+    private function effectiveObjectLimit(string $accessKeyId): int
+    {
+        $limits = [];
+
+        $objectLimit = Config::maxObjectSize();
+        if ($objectLimit > 0) {
+            $limits[] = $objectLimit;
+        }
+
+        $fileLimit = Config::getFileMaxSize($accessKeyId);
+        if ($fileLimit > 0) {
+            $limits[] = $fileLimit;
+        }
+
+        return $limits === [] ? 0 : min($limits);
     }
 
     public function abortMultipartUpload(Request $request, Response $response): void

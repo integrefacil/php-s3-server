@@ -119,6 +119,28 @@ class S3Exception extends \Exception
         return new self('EntityTooLarge', "Your proposed upload exceeds the maximum allowed size. Actual: {$actualSize}, Max: {$maxSize}", 400);
     }
 
+    /**
+     * Non-standard extension: per-key storage/inode quota exhausted.
+     * AWS S3 and Cloudflare R2 do not return this code.
+     */
+    public static function quotaExceeded(string $message, string $resource = ''): self
+    {
+        return new self('QuotaExceeded', $message, 403, $resource);
+    }
+
+    /**
+     * Non-standard extension: the data filesystem would drop below the
+     * configured free-space reserve. AWS S3/R2 manage capacity themselves.
+     */
+    public static function insufficientStorage(int $freeBytes, int $reserveBytes): self
+    {
+        return new self(
+            'InsufficientStorage',
+            "Not enough free disk space. Free: {$freeBytes}, reserve: {$reserveBytes}",
+            507
+        );
+    }
+
     public static function rangeNotSatisfiable(string $resource = '', int $totalSize = 0): self
     {
         $exception = new self('InvalidRange', 'The requested range cannot be satisfied.', 416, $resource);

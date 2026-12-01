@@ -97,6 +97,76 @@ class ConfigTest extends TestCase
         $this->assertEquals(0, Config::maxUploadSize());
     }
 
+    public function testStorageLimitDefaultsAreDisabled(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->assertSame(0, Config::maxObjectSize());
+        $this->assertSame(0, Config::storageQuota());
+        $this->assertSame(0, Config::maxObjects());
+        $this->assertSame(0, Config::minFreeSpace());
+    }
+
+    public function testStorageLimitConfigIsReadInBytes(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->setConfigValue('MAX_OBJECT_SIZE', '100');
+        $this->setConfigValue('STORAGE_QUOTA', '200');
+        $this->setConfigValue('MAX_OBJECTS', '30');
+        $this->setConfigValue('MIN_FREE_SPACE', '400');
+
+        $this->assertSame(102400, Config::maxObjectSize());
+        $this->assertSame(204800, Config::storageQuota());
+        $this->assertSame(30, Config::maxObjects());
+        $this->assertSame(409600, Config::minFreeSpace());
+    }
+
+    public function testPerKeyLimitsAreParsedFromIni(): void
+    {
+        $this->useConfigFile(<<<'INI'
+            [general]
+            STORAGE_QUOTA=2048
+            MAX_OBJECTS=50
+
+            [keys.client-a]
+            secret_key=secret-a
+            allowed_buckets=client-a,shared
+            storage_quota=1024
+            max_objects=10
+
+            [keys.client-b]
+            secret_key=secret-b
+            allowed_buckets=client-b
+            storage_quota=0
+            max_objects=0
+            INI);
+
+        $this->assertSame(2048 * 1024, Config::storageQuota());
+        $this->assertSame(50, Config::maxObjects());
+        $this->assertSame(1024 * 1024, Config::getStorageQuota('client-a'));
+        $this->assertSame(10, Config::getMaxObjects('client-a'));
+        $this->assertSame(['client-a', 'shared'], Config::getAllowedBuckets('client-a'));
+
+        // A key with no limits inherits the globals.
+        $this->assertSame(2048 * 1024, Config::getStorageQuota('client-c'));
+        $this->assertSame(50, Config::getMaxObjects('client-c'));
+
+        // An explicit 0 on the key means unlimited, not "inherit".
+        $this->assertSame(0, Config::getStorageQuota('client-b'));
+        $this->assertSame(0, Config::getMaxObjects('client-b'));
+    }
+
+    private function useConfigFile(string $contents): void
+    {
+        if (!is_dir($this->testDir)) {
+            mkdir($this->testDir, 0755, true);
+        }
+
+        $path = $this->testDir . '/config.ini';
+        file_put_contents($path, $contents);
+        s3gw_test_env('S3_CONFIG_FILE', $path);
+        $this->resetConfigCache();
+    }
+
     public function testMultipartUploadTtlDefault(): void
     {
         $this->resetConfig($this->testDir);
