@@ -6,6 +6,8 @@ class S3Exception extends \Exception
 {
     private string $s3Code;
     private string $resource;
+    /** @var array<string,string> Extra response headers (e.g. Content-Range on 416). */
+    private array $headers = [];
 
     public function __construct(string $s3Code, string $message, int $httpStatus, string $resource = '')
     {
@@ -22,6 +24,18 @@ class S3Exception extends \Exception
     public function getResource(): string
     {
         return $this->resource;
+    }
+
+    /** @return array<string,string> */
+    public function getHeaders(): array
+    {
+        return $this->headers;
+    }
+
+    public function withHeader(string $name, string $value): self
+    {
+        $this->headers[$name] = $value;
+        return $this;
     }
 
     public function getHttpStatus(): int
@@ -104,9 +118,48 @@ class S3Exception extends \Exception
         return new self('EntityTooLarge', "Your proposed upload exceeds the maximum allowed size. Actual: {$actualSize}, Max: {$maxSize}", 400);
     }
 
-    public static function rangeNotSatisfiable(string $resource = ''): self
+    public static function rangeNotSatisfiable(string $resource = '', int $totalSize = 0): self
     {
-        return new self('InvalidRange', 'The requested range cannot be satisfied.', 416, $resource);
+        $exception = new self('InvalidRange', 'The requested range cannot be satisfied.', 416, $resource);
+
+        // RFC 7233 requires the 416 response to advertise the full size.
+        if ($totalSize > 0) {
+            $exception->withHeader('Content-Range', "bytes */{$totalSize}");
+        }
+
+        return $exception;
+    }
+
+    public static function contentSha256Mismatch(): self
+    {
+        return new self(
+            'XAmzContentSHA256Mismatch',
+            "The provided 'x-amz-content-sha256' header does not match what was computed.",
+            400
+        );
+    }
+
+    public static function badDigest(): self
+    {
+        return new self(
+            'BadDigest',
+            'The Content-MD5 you specified did not match what we received.',
+            400
+        );
+    }
+
+    public static function invalidDigest(): self
+    {
+        return new self(
+            'InvalidDigest',
+            'The Content-MD5 you specified is not valid.',
+            400
+        );
+    }
+
+    public static function incompleteBody(string $message = 'You did not provide the number of bytes specified by the Content-Length HTTP header.'): self
+    {
+        return new self('IncompleteBody', $message, 400);
     }
 
     public static function expiredToken(string $message = 'The provided token has expired.'): self

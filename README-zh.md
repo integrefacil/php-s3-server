@@ -8,13 +8,17 @@
 ## 功能特性
 
 - S3 对象 API 兼容（PUT/GET/DELETE/HEAD）
+- 存储桶 API：列出、创建、删除、HeadBucket、GetBucketLocation
+- 批量 DeleteObjects（支持 `Quiet` 模式）
 - 分片上传支持（create/UploadPart/complete/abort）
 - AWS Signature V4 签名认证（已弃用 SigV2 / Bearer Token）
+- 负载完整性校验（`x-amz-content-sha256` 及可选的 `Content-MD5`）
+- 基于内容的 ETag（对象内容 MD5，PUT/HEAD/GET/List 全端点一致）
 - 纯文件系统存储（无需数据库）
-- 支持按密钥限制上传大小（整数 KB）
-- 支持按密钥限制存储桶访问
-- ListObjects 结果缓存，优化大桶性能
-- CORS 跨域预检支持
+- 流式上传并限制大小（整数 KB，边写边限流）
+- 按密钥限制存储桶访问（List/Copy/Read/Write 全覆盖）
+- ListObjects 结果缓存（写入后自动失效），优化大桶性能
+- CORS 预检，显式声明允许/暴露的 header（不依赖 .htaccess）
 
 ## 设计文档
 
@@ -87,6 +91,8 @@ s3.download_file('bucket', 'remote.txt', 'local.txt')
 | `MULTIPART_UPLOAD_TTL` | 分片上传残留超时秒数，超时由清理脚本删除 | `86400` |
 | `LIST_BUCKETS_CACHE_TIMEOUT` | ListObjects 结果缓存有效期（秒） | `60` |
 | `TRUST_PROXY_HEADERS` | 是否信任 X-Forwarded-* 头（反向代理后开启） | `false` |
+| `LOG_FILE` | 错误日志文件（默认在项目上级目录） | `../error_log` |
+| `TMP_DIR` | 列表缓存目录（默认在项目上级目录） | `../tmp` |
 
 **注意**：`DATA_DIR` 目录**不能**与网关文件在同一目录下。建议将其放在父目录下，避免暴露存储目录。
 
@@ -109,9 +115,12 @@ file_max_size=10240
 
 ## 支持的操作
 
-- 存储桶：列出、创建、删除
-- 对象：上传、下载、获取元数据、删除、复制、列表
+- 存储桶：列出、创建、删除、HeadBucket、GetBucketLocation
+- 对象：上传、下载、获取元数据、删除、复制、列表、批量删除（DeleteObjects）
 - 分片：创建、上传、完成、取消、列表
+
+`DeleteObjects` 支持 S3 的 `Quiet` 模式：发送 `<Quiet>true</Quiet>` 时只返回错误。
+当客户端发送 `Content-MD5` 时，PUT 和 UploadPart 会校验摘要。
 
 ## 存储
 
@@ -126,6 +135,20 @@ file_max_size=10240
 ```
 
 ## 已知限制
+
+### 包含 `..`、`//` 或 `./` 片段的 Key 会被拒绝
+
+磁盘上规范形式会与其它 Key 冲突的 Key（如 `a//b`、`a/./b`、`a/../b` 会坍缩为 `a/b`）会返回 `InvalidRequest`（400），而不是被静默合并（那会导致数据被覆盖）。Key 中的 `+` 是字面字符（S3 语义）；真正的加号请编码为 `%2B`。
+
+### ETag 为内容摘要
+
+ETag 是对象内容的 MD5（按需从磁盘计算），并且在**所有端点间保持一致**（PUT、Copy、HEAD、GET、ListObjects 以及分片 `CompleteMultipartUpload`）。AWS 的组合分片格式（`md5(md5(part1)..md5(partN))-N`）**有意不输出**：那需要持久化逐对象元数据，而纯文件系统设计刻意避免。依赖 AWS 组合分片 ETag 的工具（如 rclone/s3cmd/s5cmd）应针对本网关关闭该校验。
+
+由于 ETag 从磁盘实时计算，即使绕过 API 直接写文件也能保持一致，代价是 HEAD/GET/Range 请求以及 ListObjects/ListParts 缓存未命中时需要完整读盘。
+
+### aws-chunked 分片签名不校验
+
+`aws-chunked` 帧格式（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`）会被解码，但每个分片的签名和尾部校验（`x-amz-checksum-*`）不做密码学校验。解码后的长度受上传大小限制，并与 `x-amz-decoded-content-length`（普通 body 则与 `Content-Length`）比对，因此被截断或格式错误的 body 会返回 `IncompleteBody`（400）而不是被静默存储。使用 `STREAMING-UNSIGNED-PAYLOAD-TRAILER` 的请求同样被接受（忽略 trailers）。
 
 ### 不支持 MinIO 客户端
 

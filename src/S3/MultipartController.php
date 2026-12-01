@@ -2,6 +2,7 @@
 
 namespace S3Gateway\S3;
 
+use S3Gateway\Auth\Authenticator;
 use S3Gateway\Config;
 use S3Gateway\Exception\S3Exception;
 use S3Gateway\Http\Request;
@@ -48,7 +49,7 @@ class MultipartController
             ->send();
     }
 
-    public function uploadPart(Request $request, Response $response): void
+    public function uploadPart(Request $request, Response $response, string $accessKeyId): void
     {
         $bucket = $request->getBucket();
         $key = $request->getKey();
@@ -73,15 +74,34 @@ class MultipartController
             throw S3Exception::noSuchUpload("/{$bucket}/{$key}");
         }
 
-        $body = $request->getBody();
-
-        if (!$this->storage->savePart($bucket, $uploadId, $partNumber, $body)) {
-            throw S3Exception::internalError('Failed to write part file', "/{$bucket}/{$key}");
+        // Stream the part with the per-key/global budget; hash in the same pass.
+        $maxSize = Config::getFileMaxSize($accessKeyId);
+        if ($maxSize <= 0) {
+            $maxSize = Config::maxUploadSize();
         }
 
-        $partMeta = $this->storage->getMetaReader()->getPartMeta($bucket, $uploadId, $partNumber);
+        $sha256Context = hash_init('sha256');
+
+        $partMeta = $this->storage->savePartFromStream(
+            $bucket,
+            $uploadId,
+            $partNumber,
+            function (callable $sink) use ($request, $maxSize, $sha256Context): void {
+                $request->streamBody(function (string $chunk) use ($sink, $sha256Context): void {
+                    hash_update($sha256Context, $chunk);
+                    $sink($chunk);
+                }, $maxSize);
+            },
+            function (string $etag) use ($request, $sha256Context): void {
+                // Validate before the part is committed; a mismatch must not
+                // replace a previously uploaded part.
+                Authenticator::verifyPayloadHash($request, hash_final($sha256Context));
+                ContentMd5::verify($request->getHeader('Content-MD5'), $etag);
+            }
+        );
+
         if ($partMeta === null) {
-            throw S3Exception::internalError('Failed to read part metadata', "/{$bucket}/{$key}");
+            throw S3Exception::internalError('Failed to write part file', "/{$bucket}/{$key}");
         }
 
         $response
@@ -136,9 +156,11 @@ class MultipartController
             throw S3Exception::noSuchUpload("/{$bucket}/{$key}");
         }
 
-        $input = $request->getBody();
+        $input = $request->readBodyLimited(Config::maxUploadSize());
+        Authenticator::verifyPayloadHash($request, hash('sha256', $input));
+
         libxml_use_internal_errors(true);
-        $xml = simplexml_load_string($input);
+        $xml = simplexml_load_string($input, \SimpleXMLElement::class, LIBXML_NONET);
 
         if (!$xml) {
             throw S3Exception::invalidXML("/{$bucket}/{$key}");
@@ -162,19 +184,13 @@ class MultipartController
             throw S3Exception::invalidRequest('No parts specified', "/{$bucket}/{$key}");
         }
 
+        // Existence is pre-checked here for a fast, specific error; the
+        // content-level ETag verification happens inside the storage layer
+        // while parts are assembled (single read per part).
         foreach (array_keys($parts) as $partNumber) {
             $partPath = $this->storage->getPathResolver()->partPath($bucket, $uploadId, $partNumber);
             if (!file_exists($partPath)) {
                 throw S3Exception::invalidPart("Part file missing: {$partNumber}", "/{$bucket}/{$key}");
-            }
-
-            $partMeta = $this->storage->getMetaReader()->getPartMeta($bucket, $uploadId, $partNumber);
-            if ($partMeta === null) {
-                throw S3Exception::invalidPart("Cannot read part metadata: {$partNumber}", "/{$bucket}/{$key}");
-            }
-            $clientEtag = trim($parts[$partNumber], '"');
-            if (!hash_equals($partMeta['etag'], $clientEtag)) {
-                throw S3Exception::invalidPart("Part ETag mismatch: {$partNumber}", "/{$bucket}/{$key}");
             }
         }
 

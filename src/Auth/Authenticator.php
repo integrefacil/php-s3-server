@@ -256,7 +256,9 @@ class Authenticator
             }
         }
 
-        return gmdate('Ymd\THis\Z');
+        // No date at all: timestamp validation must fail instead of silently
+        // substituting "now" (a request without a date can never be valid).
+        return '';
     }
 
     private function getPayloadHash(array $headers, string $body, ?string $overrideMethod = null): string
@@ -361,23 +363,32 @@ class Authenticator
         try {
             $presignedData = $this->parsePresignedUrlParams();
 
+            // The algorithm must be exactly AWS4-HMAC-SHA256 (previously the
+            // value was parsed but never validated).
+            if (strtoupper(trim((string)$presignedData['Algorithm'])) !== 'AWS4-HMAC-SHA256') {
+                throw S3Exception::invalidRequest('Unsupported X-Amz-Algorithm');
+            }
+
             $accessKeyId = $presignedData['Credential']['AccessKeyId'];
             $this->checkPresignedUrlExpiry($presignedData);
+
+            // The credential scope date must match the signing date.
+            if (substr($presignedData['AmzDate'], 0, 8) !== $presignedData['Credential']['Date']) {
+                throw S3Exception::invalidRequest('X-Amz-Credential date does not match X-Amz-Date');
+            }
 
             $secretKey = Config::getSecretKey($accessKeyId);
             if ($secretKey === null) {
                 throw S3Exception::invalidAccessKeyId();
             }
 
-            $methodsToTry = $this->getMethodsWithFallback();
+            // Presigned URLs bind the exact HTTP method (no GET<->HEAD
+            // fallback, which would let a signed GET run as HEAD or vice versa).
+            $stringToSign = $this->buildPresignedUrlStringToSign($presignedData, $this->request->getMethod());
+            $calculatedSignature = $this->calculatePresignedUrlSignature($stringToSign, $secretKey, $presignedData);
 
-            foreach ($methodsToTry as $method) {
-                $stringToSign = $this->buildPresignedUrlStringToSign($presignedData, $method);
-                $calculatedSignature = $this->calculatePresignedUrlSignature($stringToSign, $secretKey, $presignedData);
-
-                if (hash_equals($calculatedSignature, $presignedData['Signature'])) {
-                    return $accessKeyId;
-                }
+            if (hash_equals($calculatedSignature, $presignedData['Signature'])) {
+                return $accessKeyId;
             }
 
             throw S3Exception::signatureDoesNotMatch();
@@ -582,6 +593,33 @@ class Authenticator
         $globalMax = Config::maxUploadSize();
         if ($globalMax > 0 && (int)$contentLength > $globalMax) {
             throw S3Exception::entityTooLarge((int)$contentLength, $globalMax);
+        }
+    }
+
+    /**
+     * Verify the actual (decoded) body SHA-256 against the x-amz-content-sha256
+     * header. Skipped when the header is absent, UNSIGNED-PAYLOAD or a
+     * STREAMING-* value (chunk signatures/trailers are not verified).
+     * A mismatch means the request signed hash A but sent body B.
+     */
+    public static function verifyPayloadHash(Request $request, string $actualSha256Hex): void
+    {
+        $expected = $request->getHeader('x-amz-content-sha256');
+        if ($expected === null) {
+            return;
+        }
+
+        $expected = strtolower(trim($expected));
+
+        if ($expected === 'unsigned-payload') {
+            return;
+        }
+        if (str_starts_with($expected, 'streaming-')) {
+            return;
+        }
+
+        if (!hash_equals($expected, $actualSha256Hex)) {
+            throw S3Exception::contentSha256Mismatch();
         }
     }
 }

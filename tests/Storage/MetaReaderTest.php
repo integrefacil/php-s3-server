@@ -51,14 +51,25 @@ class MetaReaderTest extends TestCase
         $this->assertNull($meta);
     }
 
-    public function testCalculateEtag(): void
+    public function testCalculateEtagIsContentMd5(): void
     {
-        $etag1 = $this->metaReader->calculateEtag('file.txt', 100);
-        $etag2 = $this->metaReader->calculateEtag('file.txt', 100);
-        $etag3 = $this->metaReader->calculateEtag('other.txt', 100);
+        // Two files with identical content -> identical ETag, regardless of name.
+        file_put_contents($this->bucketDir . '/a.txt', 'same content');
+        file_put_contents($this->bucketDir . '/b.txt', 'same content');
+        file_put_contents($this->bucketDir . '/c.txt', 'different content');
 
-        $this->assertEquals($etag1, $etag2);
-        $this->assertNotEquals($etag1, $etag3);
+        $etagA = $this->metaReader->calculateEtag($this->bucketDir . '/a.txt');
+        $etagB = $this->metaReader->calculateEtag($this->bucketDir . '/b.txt');
+        $etagC = $this->metaReader->calculateEtag($this->bucketDir . '/c.txt');
+
+        $this->assertEquals(md5('same content'), $etagA);
+        $this->assertEquals($etagA, $etagB);
+        $this->assertNotEquals($etagA, $etagC);
+    }
+
+    public function testCalculateEtagMissingFileReturnsEmpty(): void
+    {
+        $this->assertEquals('', $this->metaReader->calculateEtag('/nonexistent/file.txt'));
     }
 
     public function testGetFileSize(): void
@@ -99,8 +110,7 @@ class MetaReaderTest extends TestCase
         $meta = $this->metaReader->getObjectMeta('test-bucket', 'my%20file.txt');
 
         $this->assertNotNull($meta);
-        // ETag must use the canonical (decoded) key form, matching what LIST would produce
-        $expectedEtag = md5('my file.txt' . 4);
-        $this->assertEquals($expectedEtag, $meta['etag']);
+        // ETag is the content MD5, independent of the key spelling.
+        $this->assertEquals(md5('data'), $meta['etag']);
     }
 }

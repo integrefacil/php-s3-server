@@ -34,12 +34,21 @@ class Response
         $this->logResponse();
 
         http_response_code($this->statusCode);
-
-        foreach ($this->headers as $name => $value) {
-            header("{$name}: {$value}");
-        }
+        $this->emitHeaders();
 
         echo $this->body;
+    }
+
+    /**
+     * Emit headers accumulated on this response (e.g. CORS) before the
+     * handler-specific headers. sendFile() bypasses send()/sendEmpty(), so it
+     * must emit them explicitly.
+     */
+    private function emitHeaders(): void
+    {
+        foreach ($this->headers as $name => $value) {
+            header("{$name}: {$value}", true);
+        }
     }
 
     /**
@@ -59,13 +68,14 @@ class Response
         $this->statusCode = $statusCode;
         http_response_code($this->statusCode);
 
-        foreach ($this->headers as $name => $value) {
-            header("{$name}: {$value}", true);
-        }
+        $this->emitHeaders();
     }
 
     public function sendFile(string $filePath, array $options = []): void
     {
+        // Emit accumulated headers (CORS) even on the early error paths below.
+        $this->emitHeaders();
+
         if (!file_exists($filePath)) {
             http_response_code(404);
             header('Content-Type: text/plain');

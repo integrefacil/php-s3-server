@@ -2,6 +2,8 @@
 
 namespace S3Gateway\S3;
 
+use S3Gateway\Auth\Authenticator;
+use S3Gateway\Config;
 use S3Gateway\Exception\S3Exception;
 use S3Gateway\Http\Request;
 use S3Gateway\Http\Response;
@@ -16,7 +18,7 @@ class ObjectController
         $this->storage = $storage;
     }
 
-    public function putObject(Request $request, Response $response): void
+    public function putObject(Request $request, Response $response, string $accessKeyId): void
     {
         $bucket = $request->getBucket();
         $key = $request->getKey();
@@ -36,29 +38,53 @@ class ObjectController
         $copySource = $request->getHeader('X-Amz-Copy-Source');
 
         if ($copySource) {
-            $this->handleCopyObject($copySource, $bucket, $key, $response);
+            $this->handleCopyObject($copySource, $bucket, $key, $accessKeyId, $response);
             return;
         }
 
-        $body = $request->getBody();
+        // Stream the body to disk with the per-key/global budget enforced
+        // while reading; hash the payload in the same pass for verification.
+        $maxSize = Config::getFileMaxSize($accessKeyId);
+        if ($maxSize <= 0) {
+            $maxSize = Config::maxUploadSize();
+        }
 
-        if (!$this->storage->putObjectFromString($bucket, $key, $body)) {
+        $sha256Context = hash_init('sha256');
+
+        $meta = $this->storage->putObjectFromStream(
+            $bucket,
+            $key,
+            function (callable $sink) use ($request, $maxSize, $sha256Context): void {
+                $request->streamBody(function (string $chunk) use ($sink, $sha256Context): void {
+                    hash_update($sha256Context, $chunk);
+                    $sink($chunk);
+                }, $maxSize);
+            },
+            function (string $etag) use ($request, $sha256Context): void {
+                // Validate both digests BEFORE the temp file is renamed: a bad
+                // request must never overwrite a previously stored object.
+                Authenticator::verifyPayloadHash($request, hash_final($sha256Context));
+                ContentMd5::verify($request->getHeader('Content-MD5'), $etag);
+            }
+        );
+
+        if ($meta === null) {
             throw S3Exception::internalError('Failed to write object file', "/{$bucket}/{$key}");
         }
 
-        $etag = $this->storage->getMetaReader()->calculateEtag(
-            $this->storage->getPathResolver()->canonicalizeKey($key),
-            strlen($body)
-        );
-
         $response
-            ->setHeader('ETag', '"' . $etag . '"')
+            ->setHeader('ETag', '"' . $meta['etag'] . '"')
             ->setHeader('Content-Type', 'application/xml')
             ->sendEmpty(200);
     }
 
-    private function handleCopyObject(string $copySource, string $destBucket, string $destKey, Response $response): void
-    {
+    private function handleCopyObject(
+        string $copySource,
+        string $destBucket,
+        string $destKey,
+        string $accessKeyId,
+        Response $response
+    ): void {
         $copySource = rawurldecode($copySource);
         $copySource = ltrim($copySource, '/');
         $sourceParts = explode('/', $copySource, 2);
@@ -69,6 +95,13 @@ class ObjectController
 
         $sourceBucket = $sourceParts[0];
         $sourceKey = $sourceParts[1];
+
+        // Authorization: the caller must hold permission on the SOURCE bucket.
+        // Previously only the destination (URL) bucket was checked, letting a
+        // key restricted to one bucket copy objects out of any other bucket.
+        if (!Config::isBucketAllowed($accessKeyId, $sourceBucket)) {
+            throw S3Exception::accessDenied("Access denied for bucket: {$sourceBucket}");
+        }
 
         if (str_contains($sourceKey, '?versionId=')) {
             [$sourceKey, ] = explode('?versionId=', $sourceKey, 2);
@@ -96,13 +129,9 @@ class ObjectController
             throw S3Exception::internalError('Failed to read object metadata', "/{$destBucket}/{$destKey}");
         }
 
-        $etag = $this->storage->getMetaReader()->calculateEtag(
-            $this->storage->getPathResolver()->canonicalizeKey($destKey),
-            $meta['size']
-        );
         $lastModified = $meta['mtime'];
 
-        $xml = XmlResponse::copyObject('"' . $etag . '"', $lastModified);
+        $xml = XmlResponse::copyObject('"' . $meta['etag'] . '"', $lastModified);
 
         $response
             ->setHeader('Content-Type', 'application/xml')
@@ -148,7 +177,7 @@ class ObjectController
             $rangeInfo = $this->parseRangeHeader($rangeHeader, $fileSize);
 
             if ($rangeInfo === null) {
-                throw S3Exception::rangeNotSatisfiable("/{$bucket}/{$key}");
+                throw S3Exception::rangeNotSatisfiable("/{$bucket}/{$key}", $fileSize);
             }
 
             $options['start'] = $rangeInfo['start'];
@@ -275,14 +304,17 @@ class ObjectController
             throw S3Exception::noSuchBucket('/' . $bucket);
         }
 
-        $input = $request->getBody();
+        $input = $request->readBodyLimited(Config::maxUploadSize());
 
         if (empty($input)) {
             throw S3Exception::invalidXML();
         }
 
+        // Verify the signed payload hash against the request body.
+        Authenticator::verifyPayloadHash($request, hash('sha256', $input));
+
         libxml_use_internal_errors(true);
-        $xml = simplexml_load_string($input);
+        $xml = simplexml_load_string($input, \SimpleXMLElement::class, LIBXML_NONET);
 
         if (!$xml) {
             throw S3Exception::invalidXML();
@@ -292,6 +324,11 @@ class ObjectController
         if ($objectCount > 1000) {
             throw S3Exception::invalidRequest('Cannot delete more than 1000 keys in a single request');
         }
+
+        // Content-MD5 is optional but, when present, must match the XML body.
+        ContentMd5::verify($request->getHeader('Content-MD5'), md5($input));
+
+        $quiet = strtolower(trim((string)($xml->Quiet ?? ''))) === 'true';
 
         $deleted = [];
         $errors = [];
@@ -324,7 +361,7 @@ class ObjectController
             }
         }
 
-        $xml = XmlResponse::deleteObjects($deleted, $errors);
+        $xml = XmlResponse::deleteObjects($deleted, $errors, $quiet);
 
         $response
             ->setStatusCode(200)

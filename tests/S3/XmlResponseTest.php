@@ -215,6 +215,40 @@ class XmlResponseTest extends TestCase
         $this->assertEquals('AccessDenied', (string)$parsed->Error->Code);
     }
 
+    public function testDeleteObjectsQuietOmitsDeletedEntries(): void
+    {
+        $xml = XmlResponse::deleteObjects(['file1.txt', 'file2.txt'], [], true);
+
+        $parsed = simplexml_load_string($xml);
+        $this->assertNotFalse($parsed);
+        $this->assertEquals('DeleteResult', $parsed->getName());
+        $this->assertCount(0, $parsed->Deleted);
+    }
+
+    public function testDeleteObjectsQuietStillReportsErrors(): void
+    {
+        $errors = [
+            ['key' => 'locked.txt', 'code' => 'AccessDenied', 'message' => 'Object is locked'],
+        ];
+
+        $xml = XmlResponse::deleteObjects(['file1.txt'], $errors, true);
+
+        $parsed = simplexml_load_string($xml);
+        $this->assertCount(0, $parsed->Deleted);
+        $this->assertCount(1, $parsed->Error);
+        $this->assertEquals('locked.txt', (string)$parsed->Error->Key);
+    }
+
+    public function testBucketLocation(): void
+    {
+        $xml = XmlResponse::bucketLocation();
+
+        $parsed = simplexml_load_string($xml);
+        $this->assertNotFalse($parsed);
+        $this->assertEquals('LocationConstraint', $parsed->getName());
+        $this->assertSame('', trim((string)$parsed));
+    }
+
     public function testXssEscapingInError(): void
     {
         $xml = XmlResponse::error('Test', '<script>alert("xss")</script>');
@@ -240,7 +274,7 @@ class XmlResponseTest extends TestCase
         $this->assertEquals('photos/', (string)$parsed->NextMarker);
     }
 
-    public function testListObjectsV2KeyCountOnlyFiles(): void
+    public function testListObjectsV2KeyCountIncludesCommonPrefixes(): void
     {
         $files = [
             ['key' => 'file1.txt', 'size' => 100, 'timestamp' => time(), 'etag' => 'abc'],
@@ -253,8 +287,8 @@ class XmlResponseTest extends TestCase
 
         $parsed = simplexml_load_string($xml);
         $this->assertNotFalse($parsed);
-        // KeyCount counts only files (Contents), not common prefixes
-        $this->assertEquals('1', (string)$parsed->KeyCount);
+        // AWS semantics: KeyCount covers Contents AND CommonPrefixes.
+        $this->assertEquals('3', (string)$parsed->KeyCount);
         $this->assertCount(2, $parsed->CommonPrefixes);
     }
 

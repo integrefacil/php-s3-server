@@ -37,7 +37,10 @@ foreach (glob($dataDir . '/*', GLOB_ONLYDIR) as $bucketDir) {
 
     foreach (glob($multipartDir . '/*', GLOB_ONLYDIR) as $uploadDir) {
         $uploadId = basename($uploadDir);
-        $mtime = filemtime($uploadDir);
+        // Age is measured from the NEWEST part file: the directory mtime does
+        // not change when parts are added, so using it deleted long-running
+        // uploads that were still active.
+        $mtime = newestMtime($uploadDir);
 
         if (($now - $mtime) <= $ttl) {
             continue;
@@ -63,6 +66,21 @@ function dirSize(string $dir): int
         }
     }
     return $size;
+}
+
+/**
+ * Newest file mtime inside the upload dir (falls back to the dir mtime when
+ * the upload has no part files yet).
+ */
+function newestMtime(string $dir): int
+{
+    $newest = (int)filemtime($dir);
+    foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \RecursiveDirectoryIterator::SKIP_DOTS)) as $file) {
+        if ($file->isFile()) {
+            $newest = max($newest, (int)$file->getMTime());
+        }
+    }
+    return $newest;
 }
 
 function removeDir(string $dir): bool

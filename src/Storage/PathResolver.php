@@ -167,19 +167,22 @@ class PathResolver
             throw new \InvalidArgumentException('Key contains null bytes');
         }
 
-        $key = str_replace('+', ' ', $key);
+        // S3 treats '+' as a literal character in keys; only %2B decodes to a
+        // plus. The previous '+' -> ' ' conversion corrupted legitimate keys.
         $key = rawurldecode($key);
         $key = str_replace('\\', '/', $key);
 
-        // Segment-based canonicalization: drop empty, "." and ".." segments.
-        // This neutralizes traversal (../, ....//) without corrupting legitimate
-        // filenames that happen to contain ".." as a substring (e.g. "file..txt").
-        // Also reject segments that would collide with the multipart staging dir
-        // (.multipart) or contain control/Windows-illegal characters.
+        // Segment-based validation: empty, "." and ".." segments are REJECTED
+        // instead of silently dropped. Dropping them collapsed distinct S3 keys
+        // (a//b, a/./b, a/../b) onto a single file, causing silent overwrites.
+        // Rejecting keeps the anti-traversal guarantee without data loss.
+        // Segments that would collide with the multipart staging dir
+        // (.multipart) or contain control/Windows-illegal characters are also
+        // rejected.
         $segments = [];
         foreach (explode('/', $key) as $segment) {
             if ($segment === '' || $segment === '.' || $segment === '..') {
-                continue;
+                throw new \InvalidArgumentException('Key contains empty, "." or ".." path segments');
             }
 
             if ($segment === '.multipart') {

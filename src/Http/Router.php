@@ -21,6 +21,8 @@ class Router
     private BucketController $bucketController;
     private ObjectController $objectController;
     private MultipartController $multipartController;
+    /** Authenticated access key id, set during handle(). */
+    private string $accessKeyId = '';
 
     public function __construct()
     {
@@ -36,16 +38,26 @@ class Router
     public function handle(): void
     {
         try {
+            // CORS é responsabilidade da aplicação (funciona em Apache e nginx);
+            // os headers precisam existir também nas respostas de erro/arquivo.
+            $this->sendCorsHeaders();
+
             if ($this->request->isPreflight()) {
-                $this->sendCorsPreflight();
+                $this->response->sendEmpty(200);
                 return;
             }
 
             // 早期 Content-Length 拒绝：在认证和读 body 之前，基于头直接拒绝超大请求
             $this->authenticator->checkEarlyRequestSize();
 
-            $accessKeyId = $this->authenticator->authenticate();
-            $this->authenticator->checkRequestSize($accessKeyId);
+            $this->accessKeyId = $this->authenticator->authenticate();
+
+            // PUT bodies are streamed with the budget enforced during the
+            // write; POST bodies (XML documents) are buffered, so they are
+            // size-checked here before reading.
+            if ($this->request->getMethod() === 'POST') {
+                $this->authenticator->checkRequestSize($this->accessKeyId);
+            }
 
             $this->dispatch();
 
@@ -59,14 +71,57 @@ class Router
         }
     }
 
-    private function sendCorsPreflight(): void
+    private function sendCorsHeaders(): void
     {
+        // `*` em Allow-Headers não cobre Authorization de forma confiável;
+        // os headers usados por clientes S3 precisam ser listados.
+        $allowHeaders = implode(', ', [
+            'authorization',
+            'content-type',
+            'content-md5',
+            'range',
+            'if-match',
+            'if-none-match',
+            'if-modified-since',
+            'if-unmodified-since',
+            'x-amz-date',
+            'x-amz-content-sha256',
+            'x-amz-security-token',
+            'x-amz-user-agent',
+            'x-amz-copy-source',
+            'x-amz-metadata-directive',
+            'x-amz-acl',
+            'x-amz-storage-class',
+            'x-amz-tagging',
+            'x-amz-decoded-content-length',
+            'x-amz-sdk-checksum-algorithm',
+            'x-amz-checksum-crc32',
+            'x-amz-checksum-crc32c',
+            'x-amz-checksum-sha1',
+            'x-amz-checksum-sha256',
+            'x-amz-trailer',
+        ]);
+
+        $exposeHeaders = implode(', ', [
+            'ETag',
+            'x-amz-request-id',
+            'x-amz-id-2',
+            'Content-Length',
+            'Content-Range',
+            'Last-Modified',
+            'x-amz-version-id',
+            'x-amz-checksum-crc32',
+            'x-amz-checksum-crc32c',
+            'x-amz-checksum-sha1',
+            'x-amz-checksum-sha256',
+        ]);
+
         $this->response
             ->setHeader('Access-Control-Allow-Origin', '*')
-            ->setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, HEAD')
-            ->setHeader('Access-Control-Allow-Headers', '*')
-            ->setHeader('Access-Control-Max-Age', '86400')
-            ->sendEmpty(200);
+            ->setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, HEAD, OPTIONS')
+            ->setHeader('Access-Control-Allow-Headers', $allowHeaders)
+            ->setHeader('Access-Control-Expose-Headers', $exposeHeaders)
+            ->setHeader('Access-Control-Max-Age', '86400');
     }
 
     private function handleException(S3Exception $e): void
@@ -99,6 +154,27 @@ class Router
         $this->response
             ->setStatusCode($e->getHttpStatus())
             ->setHeader('Content-Type', 'application/xml')
+            ->setHeader('X-Content-Type-Options', 'nosniff');
+
+        // Extra protocol headers carried by the exception (e.g. the
+        // Content-Range requirement on 416 responses).
+        foreach ($e->getHeaders() as $name => $value) {
+            $this->response->setHeader($name, $value);
+        }
+
+        if ($e->getHttpStatus() === 405) {
+            $this->response->setHeader('Allow', 'GET, PUT, POST, DELETE, HEAD, OPTIONS');
+        }
+
+        // HEAD responses must not carry a body, including error responses.
+        if ($method === 'HEAD') {
+            $this->response
+                ->setHeader('Content-Length', '0')
+                ->sendEmpty($e->getHttpStatus());
+            return;
+        }
+
+        $this->response
             ->setBody($xml)
             ->send();
     }
@@ -130,10 +206,8 @@ class Router
                 $this->handleHead($bucket, $key);
                 break;
 
-            case 'OPTIONS':
-                $this->sendCorsPreflight();
-                break;
-
+            // OPTIONS is intercepted as preflight at the top of handle() and
+            // never reaches dispatch.
             default:
                 throw S3Exception::methodNotAllowed();
         }
@@ -142,11 +216,16 @@ class Router
     private function handleGet(string $bucket, string $key): void
     {
         if (empty($bucket)) {
-            $this->bucketController->listBuckets($this->request, $this->response);
+            $this->bucketController->listBuckets($this->request, $this->response, $this->accessKeyId);
             return;
         }
 
         if (empty($key)) {
+            if ($this->request->hasQueryParam('location')) {
+                $this->bucketController->getBucketLocation($this->request, $this->response);
+                return;
+            }
+
             if ($this->request->hasQueryParam('list-type') && $this->request->getQueryParam('list-type') === '2') {
                 $this->bucketController->listObjectsV2($this->request, $this->response);
             } else {
@@ -171,11 +250,11 @@ class Router
         }
 
         if ($this->request->hasQueryParam('partNumber') && $this->request->hasQueryParam('uploadId')) {
-            $this->multipartController->uploadPart($this->request, $this->response);
+            $this->multipartController->uploadPart($this->request, $this->response, $this->accessKeyId);
             return;
         }
 
-        $this->objectController->putObject($this->request, $this->response);
+        $this->objectController->putObject($this->request, $this->response, $this->accessKeyId);
     }
 
     private function handlePost(string $bucket, string $key): void
@@ -215,6 +294,11 @@ class Router
 
     private function handleHead(string $bucket, string $key): void
     {
+        if ($bucket !== '' && $key === '') {
+            $this->bucketController->headBucket($this->request, $this->response);
+            return;
+        }
+
         $this->objectController->headObject($this->request, $this->response);
     }
 }

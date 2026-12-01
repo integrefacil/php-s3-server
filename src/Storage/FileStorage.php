@@ -80,8 +80,9 @@ class FileStorage
             $this->setScanCache($bucket, $allFiles);
         }
 
-        // prefix 过滤在内存中执行（缓存的是完整扫描结果）
-        $decodedPrefix = $prefix ? rawurldecode(str_replace('+', ' ', $prefix)) : '';
+        // prefix 过滤在内存中执行（缓存的是完整扫描结果）。
+        // '+' is literal in S3 keys; only %2B decodes to a plus.
+        $decodedPrefix = $prefix ? rawurldecode($prefix) : '';
         if ($decodedPrefix !== '') {
             $allFiles = array_filter($allFiles, fn($f) => str_starts_with($f['key'], $decodedPrefix));
             $allFiles = array_values($allFiles);
@@ -179,6 +180,12 @@ class FileStorage
                 continue;
             }
 
+            // Skip our own in-flight atomic-write temp files (`.{8hex}.tmp`)
+            // so a concurrent upload never surfaces as a listed object.
+            if (preg_match('/\.[0-9a-f]{8}\.tmp$/', $path)) {
+                continue;
+            }
+
             if ($fileInfo->isFile()) {
                 $relativePath = $this->pathResolver->getRelativePath($bucketPath, $path);
 
@@ -190,7 +197,7 @@ class FileStorage
                     'key' => $s3Key,
                     'size' => $size,
                     'timestamp' => $fileInfo->getMTime(),
-                    'etag' => $this->metaReader->calculateEtag($s3Key, $size)
+                    'etag' => $this->metaReader->calculateEtag($path)
                 ];
             }
         }
@@ -264,7 +271,17 @@ class FileStorage
 
     private function scanCachePath(string $bucket): string
     {
-        return Path::join(dirname(__DIR__, 2), 'tmp', 'listbuckets', $bucket . '.json');
+        return Path::join(Config::tmpDir(), 'listbuckets', $bucket . '.json');
+    }
+
+    /**
+     * Invalidate the listing cache for a bucket after any write so listings
+     * reflect changes immediately instead of up to the TTL (which only
+     * remains relevant for out-of-band filesystem writes).
+     */
+    private function invalidateScanCache(string $bucket): void
+    {
+        @unlink($this->scanCachePath($bucket));
     }
 
     /**
@@ -349,27 +366,77 @@ class FileStorage
         return $this->metaReader->getObjectMeta($bucket, $key);
     }
 
-    public function putObjectFromString(string $bucket, string $key, string $content): bool
+    /**
+     * Store an object from a string (kept for tests and small writes).
+     * Returns ['size' => int, 'etag' => string] or null on failure.
+     */
+    public function putObjectFromString(string $bucket, string $key, string $content): ?array
+    {
+        return $this->putObjectFromStream($bucket, $key, function (callable $sink) use ($content): void {
+            $sink($content);
+        });
+    }
+
+    /**
+     * Write an object atomically (temp + rename), computing its content MD5
+     * while streaming. $validator, when provided, receives the final MD5 and
+     * runs BEFORE the rename; throwing from it aborts the write and leaves any
+     * previously stored object untouched.
+     *
+     * @return array{size:int,etag:string}|null
+     */
+    public function putObjectFromStream(string $bucket, string $key, callable $streamSource, ?callable $validator = null): ?array
     {
         $filePath = $this->pathResolver->objectPath($bucket, $key);
 
         if (!$this->pathResolver->ensureParentDir($filePath)) {
-            return false;
+            return null;
         }
 
         // Atomic write: temp file in the same directory, then rename.
         $tempPath = $filePath . '.' . bin2hex(random_bytes(4)) . '.tmp';
-        if (@file_put_contents($tempPath, $content) === false) {
-            @unlink($tempPath);
-            return false;
+        $fp = @fopen($tempPath, 'wb');
+        if ($fp === false) {
+            return null;
         }
+
+        $hashContext = hash_init('md5');
+        $totalBytes = 0;
+        $etag = '';
+
+        try {
+            $streamSource(function (string $chunk) use ($fp, $hashContext, &$totalBytes): void {
+                if (fwrite($fp, $chunk) === false) {
+                    throw new \RuntimeException('Failed to write object temp file');
+                }
+                hash_update($hashContext, $chunk);
+                $totalBytes += strlen($chunk);
+            });
+
+            $etag = hash_final($hashContext);
+
+            if ($validator !== null) {
+                $validator($etag);
+            }
+        } catch (\Throwable $e) {
+            @fclose($fp);
+            @unlink($tempPath);
+            throw $e;
+        }
+
+        fclose($fp);
 
         if (!@rename($tempPath, $filePath)) {
             @unlink($tempPath);
-            return false;
+            return null;
         }
 
-        return true;
+        $this->invalidateScanCache($bucket);
+
+        return [
+            'size' => $totalBytes,
+            'etag' => $etag,
+        ];
     }
 
     public function copyObject(string $sourceBucket, string $sourceKey, string $destBucket, string $destKey): bool
@@ -377,7 +444,7 @@ class FileStorage
         $sourcePath = $this->pathResolver->objectPath($sourceBucket, $sourceKey);
         $destPath = $this->pathResolver->objectPath($destBucket, $destKey);
 
-        if (!file_exists($sourcePath)) {
+        if (!is_file($sourcePath)) {
             return false;
         }
 
@@ -385,7 +452,23 @@ class FileStorage
             return false;
         }
 
-        return @copy($sourcePath, $destPath);
+        // Atomic copy: copy to a sibling temp file, then rename over the
+        // destination. A plain copy() would expose a partially-written object
+        // to concurrent readers.
+        $tempPath = $destPath . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (!@copy($sourcePath, $tempPath)) {
+            @unlink($tempPath);
+            return false;
+        }
+
+        if (!@rename($tempPath, $destPath)) {
+            @unlink($tempPath);
+            return false;
+        }
+
+        $this->invalidateScanCache($destBucket);
+
+        return true;
     }
 
     public function deleteObject(string $bucket, string $key): bool
@@ -399,6 +482,7 @@ class FileStorage
         $result = @unlink($filePath);
 
         if ($result) {
+            $this->invalidateScanCache($bucket);
             $this->cleanupEmptyDirectories($bucket, dirname($filePath));
         }
 
@@ -466,20 +550,90 @@ class FileStorage
         return $parts;
     }
 
+    /**
+     * Save a part from a string (kept for tests). Returns true on success.
+     */
     public function savePart(string $bucket, string $uploadId, int $partNumber, string $content): bool
+    {
+        $result = $this->savePartFromStream($bucket, $uploadId, $partNumber, function (callable $sink) use ($content): void {
+            $sink($content);
+        });
+        return $result !== null;
+    }
+
+    /**
+     * Save a part by streaming content from $streamSource (callable receiving
+     * a sink). Atomic (temp + rename) and computes the part content MD5 while
+     * streaming. $validator, when provided, receives the final MD5 and runs
+     * BEFORE the rename, so a rejected part never replaces an existing one.
+     * Returns ['number','size','mtime','etag'] or null on failure.
+     */
+    public function savePartFromStream(string $bucket, string $uploadId, int $partNumber, callable $streamSource, ?callable $validator = null): ?array
     {
         $uploadDir = $this->pathResolver->multipartPath($bucket, $uploadId);
 
         if (!$this->pathResolver->ensureDir($uploadDir)) {
-            return false;
+            return null;
         }
 
         $partPath = $this->pathResolver->partPath($bucket, $uploadId, $partNumber);
+        $tempPath = $partPath . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        $fp = @fopen($tempPath, 'wb');
+        if ($fp === false) {
+            return null;
+        }
 
-        $result = @file_put_contents($partPath, $content);
-        return $result !== false;
+        $hashContext = hash_init('md5');
+        $totalBytes = 0;
+        $etag = '';
+
+        try {
+            $streamSource(function (string $chunk) use ($fp, $hashContext, &$totalBytes): void {
+                if (fwrite($fp, $chunk) === false) {
+                    throw new \RuntimeException('Failed to write part temp file');
+                }
+                hash_update($hashContext, $chunk);
+                $totalBytes += strlen($chunk);
+            });
+
+            $etag = hash_final($hashContext);
+
+            if ($validator !== null) {
+                $validator($etag);
+            }
+        } catch (\Throwable $e) {
+            @fclose($fp);
+            @unlink($tempPath);
+            throw $e;
+        }
+
+        fclose($fp);
+
+        if (!@rename($tempPath, $partPath)) {
+            @unlink($tempPath);
+            return null;
+        }
+
+        return [
+            'number' => $partNumber,
+            'size' => $totalBytes,
+            'mtime' => time(),
+            'etag' => $etag,
+        ];
     }
 
+    /**
+     * Assemble the final object from uploaded parts.
+     *
+     * $parts maps partNumber => expected ETag (hex, quotes trimmed). When the
+     * expected ETag is a non-empty string it is verified against the part's
+     * content MD5 computed during assembly; a non-string value (legacy tests)
+     * skips verification. The final ETag is the content MD5 of the assembled
+     * object, so it matches HEAD/GET/ListObjects (see MetaReader). The AWS
+     * composite md5(concat(md5(part_i)))-N form is intentionally NOT emitted:
+     * it would require persisting per-object metadata, which is out of scope
+     * for the filesystem-only design.
+     */
     public function completeMultipartUpload(string $bucket, string $key, string $uploadId, array $parts): ?array
     {
         $uploadDir = $this->pathResolver->multipartPath($bucket, $uploadId);
@@ -493,20 +647,32 @@ class FileStorage
             return null;
         }
 
+        // Serialize concurrent completions of the same upload.
+        $lockFp = @fopen($uploadDir . '/.lock', 'c');
+        if ($lockFp === false || !flock($lockFp, LOCK_EX)) {
+            if (is_resource($lockFp)) {
+                @fclose($lockFp);
+            }
+            return null;
+        }
+
         // Atomic assemble: write to a sibling temp file, then rename onto the
         // final path. The original object stays untouched on any failure.
         $tempPath = $filePath . '.' . bin2hex(random_bytes(4)) . '.tmp';
         $fp = @fopen($tempPath, 'wb');
         if (!$fp) {
+            @flock($lockFp, LOCK_UN);
+            @fclose($lockFp);
             return null;
         }
 
         $totalBytesWritten = 0;
+        $finalHashContext = hash_init('md5');
 
         try {
             ksort($parts);
 
-            foreach (array_keys($parts) as $partNumber) {
+            foreach ($parts as $partNumber => $expectedEtag) {
                 $partPath = $this->pathResolver->partPath($bucket, $uploadId, $partNumber);
                 if (!file_exists($partPath)) {
                     fclose($fp);
@@ -524,15 +690,30 @@ class FileStorage
                     return null;
                 }
 
+                $partHashContext = hash_init('md5');
+
                 try {
                     while (!feof($partFp)) {
                         $buffer = fread($partFp, self::STREAM_BUFFER_SIZE);
                         if ($buffer !== false && $buffer !== '') {
                             fwrite($fp, $buffer);
+                            hash_update($partHashContext, $buffer);
+                            hash_update($finalHashContext, $buffer);
                         }
                     }
                 } finally {
                     fclose($partFp);
+                }
+
+                $partMd5Hex = hash_final($partHashContext);
+
+                // Verify the ETag the client sent for this part against the
+                // actual content (string values only, for backwards compat
+                // with direct storage callers).
+                if (is_string($expectedEtag) && $expectedEtag !== '' && !hash_equals($partMd5Hex, trim($expectedEtag, '"'))) {
+                    fclose($fp);
+                    @unlink($tempPath);
+                    throw S3Exception::invalidPart("Part ETag mismatch: {$partNumber}", "/{$bucket}/{$key}");
                 }
 
                 $totalBytesWritten += $partSize;
@@ -560,7 +741,10 @@ class FileStorage
 
             $this->safeDeleteDirectory($uploadDir);
 
-            $etag = $this->metaReader->calculateEtag($this->pathResolver->canonicalizeKey($key), $finalSize);
+            $this->invalidateScanCache($bucket);
+
+            // Content MD5 of the assembled object, matching HEAD/GET/ListObjects.
+            $etag = hash_final($finalHashContext);
 
             \S3Gateway\Logger::info("Multipart upload completed: bucket={$bucket}, key={$key}, uploadId={$uploadId}, size={$finalSize}, etag={$etag}");
 
@@ -575,6 +759,9 @@ class FileStorage
             @unlink($tempPath);
             Logger::error('FileStorage::completeMultipartUpload error: ' . $e->getMessage());
             return null;
+        } finally {
+            @flock($lockFp, LOCK_UN);
+            @fclose($lockFp);
         }
     }
 

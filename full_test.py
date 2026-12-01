@@ -21,6 +21,9 @@ import time
 import shutil
 import tempfile
 import subprocess
+import base64
+import hashlib
+import urllib.request
 from pathlib import Path
 
 try:
@@ -36,6 +39,8 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parent
 ACCESS_KEY_ID = "test-full-access-key"
 SECRET_KEY = "test-full-secret-key"
+RESTRICTED_ACCESS_KEY_ID = "test-restricted-key"
+RESTRICTED_SECRET_KEY = "test-restricted-secret-key"
 REGION = "us-east-1"
 
 # 测试用数据
@@ -46,6 +51,10 @@ TEST_COPY_KEY = "copied-object.txt"
 TEST_MULTIPART_KEY = "multipart-object.bin"
 PART_DATA_1 = b"A" * (1024 * 100)  # 100 KB
 PART_DATA_2 = b"B" * (1024 * 100)  # 100 KB
+
+# ACL 安全测试：受限 key 只允许访问 restricted-* bucket
+RESTRICTED_BUCKET_NAME = f"restricted-{int(time.time())}"
+SECRET_BUCKET_NAME = f"secret-{int(time.time())}"
 
 # ─── 颜色输出 ────────────────────────────────────────────────────────
 
@@ -114,6 +123,10 @@ LIST_BUCKETS_CACHE_TIMEOUT=0
 [keys.{ACCESS_KEY_ID}]
 secret_key={SECRET_KEY}
 allowed_buckets=*
+
+[keys.{RESTRICTED_ACCESS_KEY_ID}]
+secret_key={RESTRICTED_SECRET_KEY}
+allowed_buckets={RESTRICTED_BUCKET_NAME}
 """
         # 如果已有 config.ini，备份它
         if self.config_path.exists():
@@ -200,13 +213,13 @@ allowed_buckets=*
 
 # ─── 测试用例 ────────────────────────────────────────────────────────
 
-def make_client(endpoint):
+def make_client(endpoint, access_key=ACCESS_KEY_ID, secret_key=SECRET_KEY):
     """创建 boto3 S3 客户端。"""
     return boto3.client(
         "s3",
         endpoint_url=endpoint,
-        aws_access_key_id=ACCESS_KEY_ID,
-        aws_secret_access_key=SECRET_KEY,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
         region_name=REGION,
         config=BotoConfig(
             signature_version="s3v4",
@@ -250,7 +263,37 @@ def test_bucket_operations(s3, bucket_name):
     except Exception as e:
         fail("list_buckets", str(e))
 
-    # 4. 删除非空 Bucket → BucketNotEmpty
+    # 4. HeadBucket existente
+    try:
+        s3.head_bucket(Bucket=bucket_name)
+        ok(f"head_bucket({bucket_name})")
+    except Exception as e:
+        fail("head_bucket existente", str(e))
+
+    # 5. HeadBucket inexistente → 404
+    try:
+        s3.head_bucket(Bucket=f"{bucket_name}-missing")
+        fail("head_bucket 不存在 bucket 应报错")
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code in ("404", "NoSuchBucket"):
+            ok("head_bucket 不存在 bucket 正确返回 404")
+        else:
+            fail("head_bucket 错误码不匹配", f"got {code}")
+    except Exception as e:
+        fail("head_bucket 不存在 bucket", str(e))
+
+    # 6. GetBucketLocation
+    try:
+        loc = s3.get_bucket_location(Bucket=bucket_name).get("LocationConstraint")
+        if loc in (None, "", "us-east-1"):
+            ok(f"get_bucket_location={loc!r}")
+        else:
+            fail("get_bucket_location 返回值不匹配", repr(loc))
+    except Exception as e:
+        fail("get_bucket_location", str(e))
+
+    # 7. 删除非空 Bucket → BucketNotEmpty
     # 先放一个对象
     try:
         s3.put_object(Bucket=bucket_name, Key="blocker.txt", Body=b"x")
@@ -516,6 +559,16 @@ def test_multipart_upload(s3, bucket_name):
         fail("complete_multipart_upload", str(e))
         return
 
+    # 4b. Completion ETag 必须与后续 HEAD 一致（ETag 全端点一致）
+    try:
+        head = s3.head_object(Bucket=bucket_name, Key=TEST_MULTIPART_KEY)
+        if resp.get("ETag", "").strip('"') == head.get("ETag", "").strip('"'):
+            ok("multipart ETag 与 HEAD 一致")
+        else:
+            fail("multipart ETag 与 HEAD 不一致", f"{resp.get('ETag')} vs {head.get('ETag')}")
+    except Exception as e:
+        fail("multipart ETag 一致性", str(e))
+
     # 5. 验证合并后的对象
     try:
         resp = s3.get_object(Bucket=bucket_name, Key=TEST_MULTIPART_KEY)
@@ -581,6 +634,149 @@ def test_delete_batch(s3, bucket_name):
             fail("delete_objects 后仍存在对象")
     except Exception as e:
         fail("delete_objects 验证", str(e))
+
+    # Quiet=true: a resposta não deve conter <Deleted>
+    quiet_keys = ["batch/quiet-a.txt", "batch/quiet-b.txt"]
+    for k in quiet_keys:
+        s3.put_object(Bucket=bucket_name, Key=k, Body=b"x")
+
+    try:
+        resp = s3.delete_objects(
+            Bucket=bucket_name,
+            Delete={
+                "Objects": [{"Key": k} for k in quiet_keys],
+                "Quiet": True,
+            },
+        )
+        if not resp.get("Deleted"):
+            ok("delete_objects Quiet=true 不返回 Deleted")
+        else:
+            fail("delete_objects Quiet=true 返回了 Deleted", str(resp.get("Deleted")))
+    except Exception as e:
+        fail("delete_objects Quiet=true", str(e))
+
+    try:
+        resp = s3.list_objects_v2(Bucket=bucket_name, Prefix="batch/")
+        if len(resp.get("Contents", [])) == 0:
+            ok("delete_objects Quiet=true 验证已删除")
+        else:
+            fail("delete_objects Quiet=true 后仍存在对象")
+    except Exception as e:
+        fail("delete_objects Quiet=true 验证", str(e))
+
+
+def test_content_md5(s3, bucket_name):
+    """测试 Content-MD5: aceita digest correto e rejeita divergente."""
+    section("Content-MD5")
+
+    body = b"content-md5-body"
+    correct = base64.b64encode(hashlib.md5(body).digest()).decode()
+    expected_etag = hashlib.md5(body).hexdigest()
+
+    try:
+        resp = s3.put_object(
+            Bucket=bucket_name, Key="md5/ok.txt", Body=body, ContentMD5=correct
+        )
+        if resp.get("ETag", "").strip('"') == expected_etag:
+            ok("put_object com Content-MD5 correto")
+        else:
+            fail("put_object Content-MD5 ETag inesperado", str(resp.get("ETag")))
+
+        got = s3.get_object(Bucket=bucket_name, Key="md5/ok.txt")["Body"].read()
+        if got == body:
+            ok("get_object após Content-MD5 correto")
+        else:
+            fail("get_object após Content-MD5 conteúdo divergente")
+    except Exception as e:
+        fail("Content-MD5 correto", str(e))
+
+    wrong = base64.b64encode(hashlib.md5(b"different-body").digest()).decode()
+    try:
+        s3.put_object(
+            Bucket=bucket_name, Key="md5/bad.txt", Body=body, ContentMD5=wrong
+        )
+        fail("put_object com Content-MD5 divergente deveria falhar")
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code in ("BadDigest", "InvalidDigest"):
+            ok(f"put_object Content-MD5 divergente → {code}")
+        else:
+            fail("Content-MD5 divergente código inesperado", f"got {code}")
+    except Exception as e:
+        fail("Content-MD5 divergente", str(e))
+
+    # O objeto inválido não pode ter sido persistido.
+    try:
+        s3.head_object(Bucket=bucket_name, Key="md5/bad.txt")
+        fail("objeto com Content-MD5 inválido foi persistido")
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            ok("objeto com Content-MD5 inválido não foi persistido")
+        else:
+            fail("verificação do objeto inválido", e.response["Error"]["Code"])
+
+    try:
+        s3.delete_object(Bucket=bucket_name, Key="md5/ok.txt")
+    except Exception:
+        pass
+
+
+def test_cors_preflight(s3, endpoint, bucket_name):
+    """Testa o preflight CORS e os headers em respostas de objeto."""
+    section("CORS")
+
+    key = "cors/object.txt"
+    s3.put_object(Bucket=bucket_name, Key=key, Body=b"cors-body")
+    url = f"{endpoint.rstrip('/')}/{bucket_name}/{key}"
+    req = urllib.request.Request(url, method="OPTIONS")
+    req.add_header("Origin", "https://example.com")
+    req.add_header("Access-Control-Request-Method", "PUT")
+    req.add_header("Access-Control-Request-Headers", "authorization,content-type,x-amz-date")
+
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            allow_headers = headers.get("access-control-allow-headers", "").lower()
+            expose_headers = headers.get("access-control-expose-headers", "").lower()
+            allow_methods = headers.get("access-control-allow-methods", "")
+
+            checks = [
+                (resp.status == 200, "OPTIONS responde 200"),
+                (headers.get("access-control-allow-origin") == "*", "Allow-Origin *"),
+                ("PUT" in allow_methods, "Allow-Methods inclui PUT"),
+                ("authorization" in allow_headers, "Allow-Headers inclui authorization"),
+                ("etag" in expose_headers, "Expose-Headers inclui ETag"),
+                ("content-range" in expose_headers, "Expose-Headers inclui Content-Range"),
+            ]
+            for condition, message in checks:
+                if condition:
+                    ok(message)
+                else:
+                    fail(message, str(headers))
+    except Exception as e:
+        fail("CORS preflight", str(e))
+
+    # GET de objeto também precisa carregar CORS (sendFile não usa send()).
+    try:
+        get_url = s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket_name, "Key": key},
+            ExpiresIn=60,
+        )
+        get_req = urllib.request.Request(get_url, headers={"Origin": "https://example.com"})
+        with urllib.request.urlopen(get_req, timeout=5) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            if headers.get("access-control-allow-origin") == "*":
+                ok("GET de objeto inclui Allow-Origin")
+            else:
+                fail("GET de objeto sem Allow-Origin", str(headers))
+    except Exception as e:
+        fail("CORS em GET de objeto", str(e))
+
+    try:
+        s3.delete_object(Bucket=bucket_name, Key=key)
+    except Exception:
+        pass
 
 
 def test_error_cases(s3):
@@ -686,6 +882,115 @@ def test_presigned_url(s3, bucket_name):
     s3.delete_object(Bucket=bucket_name, Key="presigned.txt")
 
 
+def test_content_etag(s3, bucket_name):
+    """ETag 必须是内容 MD5：同尺寸不同内容 → 不同 ETag。"""
+    section("Content ETag")
+
+    try:
+        resp_a = s3.put_object(Bucket=bucket_name, Key="etag-aaaa", Body=b"aaaa")
+        resp_b = s3.put_object(Bucket=bucket_name, Key="etag-bbbb", Body=b"bbbb")
+
+        etag_a = resp_a["ETag"].strip('"')
+        etag_b = resp_b["ETag"].strip('"')
+
+        if etag_a != etag_b:
+            ok("同尺寸不同内容 ETag 不同")
+        else:
+            fail("同尺寸不同内容 ETag 应不同", f"etag={etag_a}")
+
+        import hashlib
+        if etag_a == hashlib.md5(b"aaaa").hexdigest() and etag_b == hashlib.md5(b"bbbb").hexdigest():
+            ok("ETag 等于内容 MD5")
+        else:
+            fail("ETag 不是内容 MD5", f"{etag_a} / {etag_b}")
+
+        # HEAD 与 LIST 的 ETag 必须一致
+        head = s3.head_object(Bucket=bucket_name, Key="etag-aaaa")
+        listing = s3.list_objects_v2(Bucket=bucket_name, Prefix="etag-aaaa")
+        listed_etag = listing["Contents"][0]["ETag"].strip('"')
+        if head["ETag"].strip('"') == listed_etag == etag_a:
+            ok("HEAD/LIST ETag 与 PUT 一致")
+        else:
+            fail("HEAD/LIST ETag 不一致")
+    except Exception as e:
+        fail("content ETag", str(e))
+
+    for k in ("etag-aaaa", "etag-bbbb"):
+        s3.delete_object(Bucket=bucket_name, Key=k)
+
+
+def test_acl_security(s3, endpoint):
+    """Bucket ACL：受限 key 不能跨 bucket 复制或列举。"""
+    section("Security: Bucket ACL")
+
+    restricted = make_client(endpoint, RESTRICTED_ACCESS_KEY_ID, RESTRICTED_SECRET_KEY)
+
+    # 全权限 key 创建两个 bucket 并放入机密对象
+    try:
+        s3.create_bucket(Bucket=RESTRICTED_BUCKET_NAME)
+        s3.create_bucket(Bucket=SECRET_BUCKET_NAME)
+        s3.put_object(Bucket=SECRET_BUCKET_NAME, Key="secret.txt", Body=b"top secret")
+    except Exception as e:
+        fail("ACL 准备环境", str(e))
+        return
+
+    try:
+        # 1. 受限 key 的 list_buckets 只显示允许的 bucket
+        names = [b["Name"] for b in restricted.list_buckets()["Buckets"]]
+        if RESTRICTED_BUCKET_NAME in names and SECRET_BUCKET_NAME not in names:
+            ok("受限 key list_buckets 仅见允许的 bucket")
+        else:
+            fail("受限 key list_buckets 泄露了其他 bucket", str(names))
+    except ClientError as e:
+        fail("受限 key list_buckets 报错", e.response["Error"]["Code"])
+
+    try:
+        # 2. 受限 key 复制机密 bucket 的对象 → AccessDenied
+        restricted.copy_object(
+            Bucket=RESTRICTED_BUCKET_NAME,
+            Key="stolen.txt",
+            CopySource={"Bucket": SECRET_BUCKET_NAME, "Key": "secret.txt"},
+        )
+        fail("受限 key 跨 bucket copy 应被拒绝")
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code == "AccessDenied":
+            ok("受限 key 跨 bucket copy 正确返回 403")
+        else:
+            fail("受限 key 跨 bucket copy 错误码不匹配", f"got {code}")
+
+    try:
+        # 3. 受限 key 访问机密 bucket 的对象 → AccessDenied
+        restricted.get_object(Bucket=SECRET_BUCKET_NAME, Key="secret.txt")
+        fail("受限 key 读取机密 bucket 应被拒绝")
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code == "AccessDenied":
+            ok("受限 key 读取机密 bucket 正确返回 403")
+        else:
+            fail("受限 key 读取机密 bucket 错误码不匹配", f"got {code}")
+
+    try:
+        # 4. 受限 key 在允许的 bucket 内正常读写
+        restricted.put_object(Bucket=RESTRICTED_BUCKET_NAME, Key="ok.txt", Body=b"fine")
+        body = restricted.get_object(Bucket=RESTRICTED_BUCKET_NAME, Key="ok.txt")["Body"].read()
+        if body == b"fine":
+            ok("受限 key 在允许的 bucket 内正常读写")
+        else:
+            fail("受限 key 允许 bucket 内读写内容不匹配")
+    except Exception as e:
+        fail("受限 key 允许 bucket 内读写", str(e))
+
+    # 清理
+    try:
+        s3.delete_object(Bucket=SECRET_BUCKET_NAME, Key="secret.txt")
+        s3.delete_object(Bucket=RESTRICTED_BUCKET_NAME, Key="ok.txt")
+        s3.delete_bucket(Bucket=SECRET_BUCKET_NAME)
+        s3.delete_bucket(Bucket=RESTRICTED_BUCKET_NAME)
+    except Exception:
+        pass
+
+
 def main():
     print(f"{CYAN}╔══════════════════════════════════════════╗{RESET}")
     print(f"{CYAN}║   PHP S3 Gateway — 全 API 实测脚本      ║{RESET}")
@@ -707,8 +1012,12 @@ def main():
             test_list_objects(s3, bucket_name)
             test_multipart_upload(s3, bucket_name)
             test_delete_batch(s3, bucket_name)
+            test_content_md5(s3, bucket_name)
+            test_cors_preflight(s3, endpoint, bucket_name)
             test_presigned_url(s3, bucket_name)
+            test_content_etag(s3, bucket_name)
             test_error_cases(s3)
+            test_acl_security(s3, endpoint)
 
             # 清理：删除测试 bucket 中的所有对象，然后删除 bucket
             section("清理")

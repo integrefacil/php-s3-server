@@ -163,4 +163,38 @@ class Config
     {
         return self::get('TRUST_PROXY_HEADERS', 'false') === 'true';
     }
+
+    /**
+     * Log file path. Defaults to the project PARENT directory (where config.ini
+     * lives) so the log is never inside the webroot. Relative LOG_FILE values
+     * are resolved against the project root, like DATA_DIR.
+     */
+    public static function logFile(): string
+    {
+        $default = Path::join(dirname(__DIR__, 2), 'error_log');
+        $file = self::get('LOG_FILE');
+
+        if ($file === null || trim((string)$file) === '') {
+            return $default;
+        }
+
+        return self::resolvePath(trim((string)$file));
+    }
+
+    /**
+     * Temp/cache directory (listings cache). Defaults to the project PARENT
+     * directory to avoid web exposure; TMP_DIR can override, resolved like
+     * DATA_DIR.
+     */
+    public static function tmpDir(): string
+    {
+        $default = Path::join(dirname(__DIR__, 2), 'tmp');
+        $dir = self::get('TMP_DIR');
+
+        if ($dir === null || trim((string)$dir) === '') {
+            return $default;
+        }
+
+        return self::resolvePath(trim((string)$dir));
+    }
 }

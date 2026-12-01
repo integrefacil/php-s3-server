@@ -6,6 +6,9 @@ class MetaReader
 {
     private PathResolver $pathResolver;
 
+    /** @var array<string,string> In-process ETag memo keyed by path:size:mtime. */
+    private static array $etagCache = [];
+
     public function __construct(PathResolver $pathResolver)
     {
         $this->pathResolver = $pathResolver;
@@ -33,7 +36,7 @@ class MetaReader
         }
 
         $mime = $this->detectMimeType($filePath);
-        $etag = $this->calculateEtag($this->pathResolver->canonicalizeKey($key), $size);
+        $etag = $this->calculateEtag($filePath);
 
         return [
             'size' => $size,
@@ -67,9 +70,35 @@ class MetaReader
         return $mtime !== false ? $mtime : 0;
     }
 
-    public function calculateEtag(string $key, int $size): string
+    /**
+     * Content ETag (AWS semantics): MD5 hex digest of the file contents.
+     * Computed from disk on demand so the filesystem remains the single
+     * source of truth. Results are memoized in-process by (path, mtime, size)
+     * so a single request that reads the same object's metadata more than once
+     * does not re-hash the file.
+     */
+    public function calculateEtag(string $filePath): string
     {
-        return md5($key . $size);
+        clearstatcache(true, $filePath);
+        $size = @filesize($filePath);
+        $mtime = @filemtime($filePath);
+        $cacheKey = $filePath . ':' . (int)$size . ':' . (int)$mtime;
+
+        if (isset(self::$etagCache[$cacheKey])) {
+            return self::$etagCache[$cacheKey];
+        }
+
+        $etag = @md5_file($filePath);
+        $etag = $etag !== false ? $etag : '';
+
+        // Bound the cache: a long-lived process touching many files must not
+        // grow without limit.
+        if (count(self::$etagCache) >= 2048) {
+            self::$etagCache = [];
+        }
+        self::$etagCache[$cacheKey] = $etag;
+
+        return $etag;
     }
 
     private function detectMimeType(string $filePath): string
@@ -102,7 +131,7 @@ class MetaReader
             'number' => $partNumber,
             'size' => $size,
             'mtime' => $mtime,
-            'etag' => $this->calculateEtag((string)$partNumber, $size)
+            'etag' => $this->calculateEtag($partPath)
         ];
     }
 }

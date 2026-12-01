@@ -466,25 +466,26 @@ class AuthenticatorTest extends TestCase
         }
     }
 
-    public function testV4HeaderMissingAmzDateFallsBackToSignatureFailure(): void
+    public function testV4HeaderMissingAmzDateThrowsInvalidRequest(): void
     {
         $this->injectAccessKey('ak', 'secret');
         $request = $this->createRequest([
             'REQUEST_METHOD' => 'GET',
             'REQUEST_URI' => '/bucket',
             'HTTP_AUTHORIZATION' => 'AWS4-HMAC-SHA256 Credential=ak/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc123',
-            // No X-Amz-Date and no Date header. getAmzDate() falls back to the
-            // current time, so timestamp validation passes; the invalid signature
-            // 'abc123' then causes SignatureDoesNotMatch.
+            // No X-Amz-Date and no Date header. Previously the server silently
+            // substituted "now"; a request without a signing date is now
+            // rejected outright.
         ]);
 
         $auth = new Authenticator($request);
 
         try {
             $auth->authenticate();
-            $this->fail('Expected SignatureDoesNotMatch exception');
+            $this->fail('Expected InvalidRequest exception');
         } catch (S3Exception $e) {
-            $this->assertEquals('SignatureDoesNotMatch', $e->getS3Code());
+            $this->assertEquals('InvalidRequest', $e->getS3Code());
+            $this->assertStringContainsString('X-Amz-Date', $e->getMessage());
         }
     }
 

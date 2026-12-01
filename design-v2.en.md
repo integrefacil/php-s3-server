@@ -52,12 +52,14 @@ Exception handling is unified in the routing layer: business exceptions are conv
 | ListBuckets | GET | `/` | Lists all valid bucket subdirectories under the data directory |
 | CreateBucket | PUT | `/{bucket}` | Creates a directory; returns `BucketAlreadyExists` (409) if it exists |
 | DeleteBucket | DELETE | `/{bucket}` | Only empty buckets can be deleted (.multipart remnants are auto-cleaned); check and delete are non-atomic, concurrent races allowed |
+| HeadBucket | HEAD | `/{bucket}` | 200 when the bucket exists, 404 otherwise; empty body |
+| GetBucketLocation | GET | `/{bucket}?location` | Returns an empty `LocationConstraint` (us-east-1 semantics) |
 | ListObjects (V1) | GET | `/{bucket}` | Supports `prefix` / `marker` / `max-keys` / `delimiter` / `encoding-type` |
 | ListObjectsV2 | GET | `/{bucket}?list-type=2` | Supports `prefix` / `continuation-token` / `start-after` / `fetch-owner` / `delimiter` / `encoding-type` |
 
 > The `max-keys` upper bound is controlled by the `MAX_KEYS` config (default 100000); `continuation-token` uses URL-safe base64(`lastKey`) encoding.
 
-> **Result caching**: To alleviate disk pressure from full scans of large buckets, the complete scan result is cached at `./tmp/listbuckets/{bucket}.json`. The format is a JSON array where each element is a `[key, size, mtime, etag]` tuple (compact storage, avoiding field name redundancy). If the cache file exists and its age (judged by file mtime) is less than `LIST_BUCKETS_CACHE_TIMEOUT` (default 60 seconds), it is loaded directly and prefix filtering, delimiter grouping, and pagination are performed in memory; otherwise the filesystem is rescanned and the cache updated. Requests with pagination parameters (marker / continuation-token / max-keys / delimiter / prefix) also use the cache, reusing the same complete scan result. After writing/deleting objects, stale listings may be returned for up to the TTL (weak consistency).
+> **Result caching**: To alleviate disk pressure from full scans of large buckets, the complete scan result is cached at `{TMP_DIR}/listbuckets/{bucket}.json`. The format is a JSON array where each element is a `[key, size, mtime, etag]` tuple (compact storage, avoiding field name redundancy). If the cache file exists and its age (judged by file mtime) is less than `LIST_BUCKETS_CACHE_TIMEOUT` (default 60 seconds), it is loaded directly and prefix filtering, delimiter grouping, and pagination are performed in memory; otherwise the filesystem is rescanned and the cache updated. Requests with pagination parameters (marker / continuation-token / max-keys / delimiter / prefix) also use the cache, reusing the same complete scan result. API writes (PUT/DELETE/COPY/multipart completion) invalidate the cache immediately; staleness within the TTL only remains possible for out-of-band filesystem writes.
 
 > **Known limitation**: On a cache miss, the entire bucket directory is still recursively scanned, sorted, and paginated. Future optimizations based on pure filesystem characteristics: when prefix matches a real subdirectory, scan only that subdirectory (directory convergence); when using a delimiter, scan only up to that level (early truncation); use directory entry lexicographic order for in-directory binary search of the marker.
 
@@ -65,20 +67,20 @@ Exception handling is unified in the routing layer: business exceptions are conv
 
 | Operation | Method | Path | Description |
 | --- | --- | --- | --- |
-| PutObject | PUT | `/{bucket}/{key}` | Whole upload, body loaded into memory at once; files exceeding `MAX_UPLOAD_SIZE` must use Multipart |
+| PutObject | PUT | `/{bucket}/{key}` | Body streamed to disk with the size budget enforced while streaming; files exceeding `MAX_UPLOAD_SIZE` must use Multipart; optional `Content-MD5` is validated before commit |
 | CopyObject | PUT | `/{bucket}/{key}` | Triggered via `X-Amz-Copy-Source` header, server-side copy |
 | GetObject | GET | `/{bucket}/{key}` | Supports `Range: bytes=` single-range requests (206) |
 | HeadObject | HEAD | `/{bucket}/{key}` | Returns size/content-type/etag/last-modified/accept-ranges |
 | DeleteObject | DELETE | `/{bucket}/{key}` | Cleans up empty directories after deletion |
-| DeleteObjects | POST | `/{bucket}?delete` | Batch delete, up to 1000 keys per request, XML request/response |
+| DeleteObjects | POST | `/{bucket}?delete` | Batch delete, up to 1000 keys per request, XML request/response; supports `Quiet` mode |
 
 ### 4.3 Multipart Upload
 
 | Operation | Method | Path | Description |
 | --- | --- | --- | --- |
 | CreateMultipartUpload | POST | `/{bucket}/{key}?uploads` | Returns a 32-bit hex `uploadId` |
-| UploadPart | PUT | `/{bucket}/{key}?partNumber=N&uploadId=ID` | partNumber in [1, 10000] |
-| CompleteMultipartUpload | POST | `/{bucket}/{key}?uploadId=ID` | Validates each part ETag then atomically assembles |
+| UploadPart | PUT | `/{bucket}/{key}?partNumber=N&uploadId=ID` | partNumber in [1, 10000]; optional `Content-MD5` is validated before commit |
+| CompleteMultipartUpload | POST | `/{bucket}/{key}?uploadId=ID` | Validates each part ETag against the part content, then atomically assembles; final ETag is the content MD5 (consistent with HEAD/GET/List) |
 | AbortMultipartUpload | DELETE | `/{bucket}/{key}?uploadId=ID` | Deletes the `.multipart/{uploadId}` directory |
 | ListParts | GET | `/{bucket}/{key}?uploadId=ID` | Returns in ascending partNumber order |
 
@@ -98,18 +100,23 @@ Supports 2 authentication methods, dispatched uniformly by the auth module:
 General constraints:
 
 - Timestamp skew upper bound is controlled by `MAX_TIMESTAMP_SKEW` config (default 300 seconds); exceeding it returns `ExpiredToken`.
-- Bucket permissions: each access key can configure `allowed_buckets` (`*` means all).
-- HEAD/GET signature fallback: when a signature does not match, the alternate method is tried, working around some web servers that forward HEAD as GET.
+- A signing date is mandatory: requests without `X-Amz-Date`/`Date` are rejected with `InvalidRequest` instead of silently substituting the server time.
+- Bucket permissions: each access key can configure `allowed_buckets` (`*` means all). ACLs are enforced on every operation, including `CopyObject` (source bucket) and `ListBuckets` (filtered to allowed buckets).
+- Header-auth HEAD/GET signature fallback: when a signature does not match, the alternate method is tried, working around some web servers that forward HEAD as GET.
+- Presigned URLs bind the exact HTTP method (no GET/HEAD fallback), require `X-Amz-Algorithm=AWS4-HMAC-SHA256`, and the credential date must match `X-Amz-Date`.
 
 ## 6. Request Size Limits
 
-Uses a dual-layer check of global upper bound and per-key quota:
+Layered enforcement of the global upper bound and per-key quota:
 
 1. **Early check** (pre-auth): Compares the `Content-Length` header against the global upper bound, rejecting oversized requests before reading the body.
-2. **Per-key check** (post-auth): Takes the larger of the `Content-Length` header and the actual body length, preventing `Content-Length: 0` forgery; returns `EntityTooLarge` (400) on violation.
-3. **Multipart assembly check**: Validates the final file size before persisting during multipart assembly.
+2. **Streaming budget** (PUT object / UploadPart): the body is streamed to disk in chunks and the budget (per-key `file_max_size` falling back to `MAX_UPLOAD_SIZE`) is enforced while streaming — the body is never fully buffered in memory, so chunked requests without `Content-Length` cannot exhaust memory.
+3. **Buffered-body cap** (POST XML endpoints): `DeleteObjects` / `CompleteMultipartUpload` bodies are read with the global cap and rejected with `EntityTooLarge` beyond it.
+4. **Multipart assembly check**: Validates the final file size before persisting during multipart assembly.
 
 The global upper bound is controlled by `MAX_UPLOAD_SIZE` config (default 8MB), constraining both single-request body and single-part size; whole-object uploads exceeding this limit should use Multipart instead. The per-key quota `file_max_size` can further tighten the limit on top of the global upper bound (unit: integer KB).
+
+After the body is written, its SHA-256 is compared against the `x-amz-content-sha256` header (when it is a hex digest): a mismatch returns `XAmzContentSHA256Mismatch` (400) and the stored object/part is rolled back. `UNSIGNED-PAYLOAD` and `STREAMING-*` values skip verification.
 
 ## 7. Storage Layout
 
@@ -119,15 +126,17 @@ The global upper bound is controlled by `MAX_UPLOAD_SIZE` config (default 8MB), 
 | Bucket | `{dataDir}/{bucket}` |
 | Object | `{dataDir}/{bucket}/{key}` (`/` in key maps to directory hierarchy) |
 | Multipart Parts | `{dataDir}/{bucket}/.multipart/{uploadId}/{partNumber}` |
-| List scan result cache | `{project}/tmp/listbuckets/{bucket}.json` (JSON array, each element `[key, size, mtime, etag]`) |
+| List scan result cache | `{tmpDir}/listbuckets/{bucket}.json` (JSON array, each element `[key, size, mtime, etag]`); `TMP_DIR` config, default `{projectParent}/tmp` |
+| Error log | `LOG_FILE` config, default `{projectParent}/error_log` (outside the webroot) |
 
 Conventions:
 
 - `.multipart` is a reserved directory name; no segment of an Object key may be `.multipart`.
 - Bucket name validation: 3-63 characters, lowercase letters/digits/`-`/`.`, starts and ends with alphanumeric, no consecutive `.`, not an IP address, no `xn--` prefix, not a Windows reserved device name.
-- Key sanitization: length <= 1024; URL-decoded; empty / `.` / `..` segments discarded; control characters and Windows illegal characters (`: * ? " < > |`) rejected.
+- Key validation: length <= 1024; URL-decoded once; `+` is a literal character (only `%2B` decodes to a plus); empty, `.` and `..` path segments are REJECTED (they would collide with other keys on disk); control characters and Windows illegal characters (`: * ? " < > |`) are rejected.
 - `uploadId` validation: 32-bit hex, preventing path traversal.
-- Atomic writes: Both whole uploads and multipart assembly write to a temporary file first, then atomically replace the target file; on failure, rollback does not corrupt the original object.
+- Atomic writes: whole uploads, part uploads, copies and multipart assembly all write to a temporary file first, then atomically replace the target file; on failure, rollback does not corrupt the original object.
+- Multipart assembly is serialized per upload with an advisory lock.
 
 ## 8. Metadata Strategy
 
@@ -138,9 +147,9 @@ No independent metadata storage; all read in real time by the storage layer:
 | size | file size |
 | mtime | file modification time (UTC output) |
 | mime | inferred via MIME detection, falls back to `application/octet-stream` on failure |
-| etag | hash computed from key and size (not a content hash); multipart composite etag uses the same formula |
+| etag | content MD5 (AWS semantics): always `md5(content)`, identical across PUT / Copy / HEAD / GET / ListObjects / CompleteMultipartUpload |
 
-> The ETag computation differs from the AWS standard (not based on content MD5); this is a known compatibility trade-off to avoid reading the disk for hashing. Clients should not use ETag as a content integrity check.
+> ETags are recomputed from disk on demand (`md5_file`, memoized in-process by path+size+mtime) so they stay correct even for files written outside the API; the listing cache (60s default TTL) amortizes the cost. Reads of large objects on HEAD/GET/Range requests and on ListObjects/ListParts cache misses therefore cost a full disk read. The AWS composite multipart ETag (`md5(md5(part1)..md5(partN))-N`) is intentionally not emitted because it would require persisting per-object metadata.
 
 ## 9. Error Handling
 
@@ -162,10 +171,14 @@ No independent metadata storage; all read in real time by the storage layer:
 | InvalidRequest | 400 | Parameter error / `InvalidArgumentException` |
 | MalformedXML | 400 | Request XML parsing failed |
 | InvalidPart | 400 | Part file missing or ETag mismatch |
-| InvalidRange | 416 | Range not satisfiable |
-| EntityTooLarge | 400 | Exceeds `file_max_size` |
+| InvalidRange | 416 | Range not satisfiable (includes `Content-Range: bytes */size`) |
+| EntityTooLarge | 400 | Exceeds `file_max_size` / `MAX_UPLOAD_SIZE` |
+| XAmzContentSHA256Mismatch | 400 | Signed payload hash does not match the sent body |
+| BadDigest | 400 | `Content-MD5` does not match the sent body |
+| InvalidDigest | 400 | `Content-MD5` is not valid base64 of 16 bytes |
+| IncompleteBody | 400 | Body shorter than `Content-Length` / `x-amz-decoded-content-length`, or truncated/malformed aws-chunked framing |
 | ExpiredToken | 400 | Timestamp skew too large or presigned URL expired |
-| MethodNotAllowed | 405 | Unsupported HTTP method |
+| MethodNotAllowed | 405 | Unsupported HTTP method (includes `Allow` header) |
 | InternalError | 500 | Unexpected exception |
 
 ## 10. Configuration
@@ -184,6 +197,8 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 | MULTIPART_UPLOAD_TTL | No | `86400` | Multipart upload residual timeout in seconds; expired ones are deleted by the cleanup script |
 | LIST_BUCKETS_CACHE_TIMEOUT | No | `60` | ListObjects result cache validity period, in seconds |
 | TRUST_PROXY_HEADERS | No | `false` | Whether to trust X-Forwarded-* (enable behind a reverse proxy) |
+| LOG_FILE | No | `../error_log` | Error log file; relative paths resolve against the project root, default is the project PARENT directory |
+| TMP_DIR | No | `../tmp` | Listing cache directory; relative paths resolve against the project root, default is the project PARENT directory |
 
 **Per-key configuration (`[keys.{accessKeyId}]`)**
 
@@ -210,6 +225,6 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 - Cross-region replication, transfer acceleration
 - Full Presigned URL support (POST / PUT not supported)
 - Multipart upload extensions like `x-amz-server-side-encryption`, `x-amz-storage-class`
-- Content-level ETag (known trade-off differing from AWS standard)
+- Cryptographic verification of aws-chunked chunk signatures and checksum trailers (`STREAMING-*-TRAILER` bodies are accepted, trailers ignored)
 - Virtual host-style addressing (host-style bucket); only path-style is supported
 - SigV2 and Bearer Token authentication (deprecated)

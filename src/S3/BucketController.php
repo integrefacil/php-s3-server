@@ -17,15 +17,54 @@ class BucketController
         $this->storage = $storage;
     }
 
-    public function listBuckets(Request $request, Response $response): void
+    public function listBuckets(Request $request, Response $response, string $accessKeyId): void
     {
         $buckets = $this->storage->listBuckets();
+
+        // Respect per-key bucket ACLs: keys without the '*' wildcard only see
+        // buckets they are allowed to access (previously all keys could list
+        // every bucket name, leaking tenant topology).
+        $buckets = array_values(array_filter(
+            $buckets,
+            fn(string $bucket) => Config::isBucketAllowed($accessKeyId, $bucket)
+        ));
+
         $dataDir = $this->storage->getPathResolver()->getDataDir();
         $xml = XmlResponse::listBuckets($buckets, $dataDir);
 
         $response
             ->setHeader('Content-Type', 'application/xml')
             ->setBody($xml)
+            ->send();
+    }
+
+    public function headBucket(Request $request, Response $response): void
+    {
+        $bucket = $request->getBucket();
+
+        $this->validateBucket($bucket);
+
+        if (!$this->storage->bucketExists($bucket)) {
+            throw S3Exception::noSuchBucket('/' . $bucket);
+        }
+
+        // HeadBucket has no body; only the status code matters.
+        $response->sendEmpty(200);
+    }
+
+    public function getBucketLocation(Request $request, Response $response): void
+    {
+        $bucket = $request->getBucket();
+
+        $this->validateBucket($bucket);
+
+        if (!$this->storage->bucketExists($bucket)) {
+            throw S3Exception::noSuchBucket('/' . $bucket);
+        }
+
+        $response
+            ->setHeader('Content-Type', 'application/xml')
+            ->setBody(XmlResponse::bucketLocation())
             ->send();
     }
 

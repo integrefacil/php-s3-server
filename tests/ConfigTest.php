@@ -157,6 +157,55 @@ class ConfigTest extends TestCase
         $this->assertFalse(Config::trustProxyHeaders());
     }
 
+    public function testLogFileDefaultsOutsideProject(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->unsetConfigValue('TMP_DIR');
+        $logFile = Config::logFile();
+        // Default lives in the project PARENT directory, not the webroot.
+        $projectRoot = dirname(__DIR__);
+        $projectParent = dirname($projectRoot);
+        $this->assertStringStartsWith($projectParent, $logFile);
+        $this->assertStringNotContainsString($projectRoot . '/', $logFile . '/');
+        $this->assertStringEndsWith('/error_log', $logFile);
+    }
+
+    public function testLogFileConfiguredRelativeResolvesToProjectRoot(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->unsetConfigValue('TMP_DIR');
+        $this->setConfigValue('LOG_FILE', 'storage/error_log');
+        $logFile = Config::logFile();
+        $this->assertStringEndsWith('storage/error_log', $logFile);
+        $this->assertStringNotContainsString('..', $logFile);
+    }
+
+    public function testLogFileConfiguredAbsoluteIsReturnedAsIs(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->unsetConfigValue('TMP_DIR');
+        $this->setConfigValue('LOG_FILE', '/var/log/s3gateway.log');
+        $this->assertEquals('/var/log/s3gateway.log', Config::logFile());
+    }
+
+    public function testTmpDirDefaultsOutsideProject(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->unsetConfigValue('TMP_DIR');
+        $tmpDir = Config::tmpDir();
+        $projectRoot = dirname(__DIR__);
+        $this->assertStringStartsWith(dirname($projectRoot), $tmpDir);
+        $this->assertStringEndsWith('/tmp', $tmpDir);
+    }
+
+    public function testTmpDirConfigured(): void
+    {
+        $this->resetConfig($this->testDir);
+        $this->unsetConfigValue('TMP_DIR');
+        $this->setConfigValue('TMP_DIR', '/custom/cache');
+        $this->assertEquals('/custom/cache', Config::tmpDir());
+    }
+
     public function testMaxTimestampSkewConfigured(): void
     {
         $this->resetConfig($this->testDir);

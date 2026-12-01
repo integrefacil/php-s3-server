@@ -3,6 +3,7 @@
 namespace S3Gateway\Tests\Storage;
 
 use PHPUnit\Framework\TestCase;
+use S3Gateway\Config;
 use S3Gateway\Storage\FileStorage;
 use S3Gateway\Tests\ResetsConfig;
 
@@ -76,8 +77,7 @@ class FileStorageTest extends TestCase
         $result1 = $this->storage->listObjects('cache-bucket', '', 1000);
 
         $cacheFile = \Symfony\Component\Filesystem\Path::join(
-            dirname(__DIR__, 2),
-            'tmp',
+            Config::tmpDir(),
             'listbuckets',
             'cache-bucket.json'
         );
@@ -120,7 +120,10 @@ class FileStorageTest extends TestCase
     public function testPutAndGetObject(): void
     {
         $this->createTestBucket('obj-bucket');
-        $this->assertTrue($this->storage->putObjectFromString('obj-bucket', 'test.txt', 'hello world'));
+        $meta = $this->storage->putObjectFromString('obj-bucket', 'test.txt', 'hello world');
+        $this->assertIsArray($meta);
+        $this->assertEquals(11, $meta['size']);
+        $this->assertEquals(md5('hello world'), $meta['etag']);
         $this->assertTrue($this->storage->objectExists('obj-bucket', 'test.txt'));
     }
 
@@ -260,12 +263,28 @@ class FileStorageTest extends TestCase
 
         $parts = $this->storage->listParts('mp-bucket', $uploadId);
         $this->assertCount(2, $parts);
+        // Part ETags are content MD5 digests.
+        $this->assertEquals(md5('part1data'), $parts[0]['etag']);
 
-        $result = $this->storage->completeMultipartUpload('mp-bucket', 'merged.txt', $uploadId, [1 => true, 2 => true]);
+        $etagByNumber = [];
+        foreach ($parts as $part) {
+            $etagByNumber[$part['number']] = $part['etag'];
+        }
+
+        $result = $this->storage->completeMultipartUpload('mp-bucket', 'merged.txt', $uploadId, $etagByNumber);
         $this->assertNotNull($result);
         // 'part1data' (9) + 'part2data' (9) = 18 bytes
         $this->assertEquals(18, $result['size']);
+        // ETag is the content MD5 of the assembled object, so it matches what
+        // HEAD/GET/ListObjects will report (consistency across all endpoints).
+        $this->assertEquals(md5('part1datapart2data'), $result['etag']);
         $this->assertTrue($this->storage->objectExists('mp-bucket', 'merged.txt'));
+
+        // Completion ETag must agree with the metadata a subsequent HEAD reads.
+        $this->assertEquals(
+            $result['etag'],
+            $this->storage->getObjectMeta('mp-bucket', 'merged.txt')['etag']
+        );
     }
 
     public function testAbortMultipartUpload(): void
@@ -371,7 +390,9 @@ class FileStorageTest extends TestCase
         $this->storage->listObjects('nocache-bucket');
 
         $cacheFile = \Symfony\Component\Filesystem\Path::join(
-            dirname(__DIR__, 2), 'tmp', 'listbuckets', 'nocache-bucket.json'
+            Config::tmpDir(),
+            'listbuckets',
+            'nocache-bucket.json'
         );
         $this->assertFileDoesNotExist($cacheFile);
     }
@@ -386,14 +407,41 @@ class FileStorageTest extends TestCase
         $result1 = $this->storage->listObjects('stale-bucket');
         $this->assertCount(1, $result1['objects']);
 
-        // Write a new object directly to the filesystem, bypassing cache invalidation.
-        $this->createTestObject('stale-bucket', 'added-later.txt');
+        // Write a new object DIRECTLY to the filesystem (out-of-band), which
+        // cannot invalidate the cache.
+        $bucketPath = $this->storage->getPathResolver()->bucketPath('stale-bucket');
+        file_put_contents($bucketPath . '/added-later.txt', 'x');
 
         // Second call within TTL must return the cached (stale) result.
         $result2 = $this->storage->listObjects('stale-bucket');
         $this->assertCount(1, $result2['objects'], 'Cache should return stale data within TTL');
 
         $this->cleanupCacheFile('stale-bucket');
+    }
+
+    public function testCacheInvalidatedAfterApiWrite(): void
+    {
+        $this->setConfigValue('LIST_BUCKETS_CACHE_TIMEOUT', '60');
+        $this->createTestBucket('invalidate-bucket');
+        $this->createTestObject('invalidate-bucket', 'original.txt');
+
+        // Populate the cache.
+        $result1 = $this->storage->listObjects('invalidate-bucket');
+        $this->assertCount(1, $result1['objects']);
+
+        // Writes through the API invalidate the cache: the new object must be
+        // visible on the very next listing, even within the TTL.
+        $this->createTestObject('invalidate-bucket', 'added.txt');
+
+        $result2 = $this->storage->listObjects('invalidate-bucket');
+        $this->assertCount(2, $result2['objects'], 'API writes must invalidate the listing cache');
+
+        // Deletes invalidate it too.
+        $this->storage->deleteObject('invalidate-bucket', 'added.txt');
+        $result3 = $this->storage->listObjects('invalidate-bucket');
+        $this->assertCount(1, $result3['objects'], 'API deletes must invalidate the listing cache');
+
+        $this->cleanupCacheFile('invalidate-bucket');
     }
 
     public function testCacheRescansAfterTtlExpiry(): void
@@ -406,7 +454,9 @@ class FileStorageTest extends TestCase
         $this->storage->listObjects('ttl-bucket');
 
         $cacheFile = \Symfony\Component\Filesystem\Path::join(
-            dirname(__DIR__, 2), 'tmp', 'listbuckets', 'ttl-bucket.json'
+            Config::tmpDir(),
+            'listbuckets',
+            'ttl-bucket.json'
         );
         $this->assertFileExists($cacheFile);
 
@@ -455,7 +505,7 @@ class FileStorageTest extends TestCase
     private function cleanupCacheFile(string $bucket): void
     {
         $cacheFile = \Symfony\Component\Filesystem\Path::join(
-            dirname(__DIR__, 2), 'tmp', 'listbuckets', $bucket . '.json'
+            Config::tmpDir(), 'listbuckets', $bucket . '.json'
         );
         if (file_exists($cacheFile)) {
             @unlink($cacheFile);

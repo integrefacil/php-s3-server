@@ -103,20 +103,31 @@ class PathResolverTest extends TestCase
         $this->assertEquals('folder/file.txt', $this->pathResolver->getRelativePath($base, $full));
     }
 
-    public function testSanitizeKeyPathTraversal(): void
+    public function testSanitizeKeyRejectsPathTraversal(): void
     {
-        // The resulting path should not allow escaping the bucket directory
-        $path = $this->pathResolver->objectPath('mybucket', '../etc/passwd');
-        // Should not contain .. in a way that escapes the bucket
-        $bucketPath = $this->pathResolver->bucketPath('mybucket');
-        $this->assertStringStartsWith($bucketPath, $path);
+        // Traversal segments are rejected outright instead of silently
+        // dropped (dropping let distinct keys overwrite each other).
+        $this->expectException(\InvalidArgumentException::class);
+        $this->pathResolver->objectPath('mybucket', '../etc/passwd');
     }
 
-    public function testSanitizeKeyDoubleDotSlashTraversal(): void
+    public function testSanitizeKeyRejectsDoubleDotSlashTraversal(): void
     {
-        $path = $this->pathResolver->objectPath('mybucket', '....//etc/passwd');
-        $bucketPath = $this->pathResolver->bucketPath('mybucket');
-        $this->assertStringStartsWith($bucketPath, $path);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->pathResolver->objectPath('mybucket', '....//etc/passwd');
+    }
+
+    public function testSanitizeKeyRejectsEmptyAndDotSegments(): void
+    {
+        // 'a//b', 'a/./b' would collapse onto 'a/b' on disk — reject them.
+        foreach (['a//b', 'a/./b', 'a/../b', 'a/'] as $key) {
+            try {
+                $this->pathResolver->objectPath('mybucket', $key);
+                $this->fail("Expected rejection for key: {$key}");
+            } catch (\InvalidArgumentException $e) {
+                $this->assertTrue(true);
+            }
+        }
     }
 
     public function testSanitizeKeyPreservesDoubleDotInName(): void
@@ -151,11 +162,15 @@ class PathResolverTest extends TestCase
     {
         // URL-encoded key → decoded canonical form
         $this->assertEquals('my file', $this->pathResolver->canonicalizeKey('my%20file'));
-        // Traversal segments are dropped
-        $this->assertEquals('etc', $this->pathResolver->canonicalizeKey('../etc'));
+        // Plus sign stays literal (S3 semantics: only %2B decodes to '+').
+        $this->assertEquals('my+file', $this->pathResolver->canonicalizeKey('my+file'));
         // Legitimate ".." in filename is preserved
         $this->assertEquals('file..txt', $this->pathResolver->canonicalizeKey('file..txt'));
-        // Plus sign decoded to space (form-encoding compatibility)
-        $this->assertEquals('my file', $this->pathResolver->canonicalizeKey('my+file'));
+    }
+
+    public function testCanonicalizeKeyRejectsTraversalSegments(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->pathResolver->canonicalizeKey('../etc');
     }
 }

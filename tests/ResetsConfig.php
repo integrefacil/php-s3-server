@@ -11,10 +11,15 @@ trait ResetsConfig
 {
     protected function resetConfig(string $dataDir): void
     {
-        // Reset Config static cache
+        // Reset Config static cache and set test data directory. TMP_DIR is
+        // isolated into the test temp dir so listing-cache files never leak
+        // into the real project parent directory.
         $ref = new \ReflectionClass(Config::class);
         $configProp = $ref->getProperty('config');
-        $configProp->setValue(null, ['DATA_DIR' => $dataDir]);
+        $configProp->setValue(null, [
+            'DATA_DIR' => $dataDir,
+            'TMP_DIR' => $dataDir . '/.cache',
+        ]);
 
         $keysProp = $ref->getProperty('accessKeys');
         $keysProp->setValue(null, []);
@@ -32,6 +37,17 @@ trait ResetsConfig
             $current = [];
         }
         $current[$key] = $value;
+        $configProp->setValue(null, $current);
+    }
+
+    protected function unsetConfigValue(string $key): void
+    {
+        $ref = new \ReflectionClass(Config::class);
+        $configProp = $ref->getProperty('config');
+        $current = $configProp->getValue();
+        if (is_array($current)) {
+            unset($current[$key]);
+        }
         $configProp->setValue(null, $current);
     }
 

@@ -44,13 +44,24 @@ class BucketControllerTest extends TestCase
 
     // ─── List Buckets ────────────────────────────────────────────────
 
+    private function injectAccessKey(string $accessKeyId, array $data): void
+    {
+        $ref = new \ReflectionClass(\S3Gateway\Config::class);
+        $keysProp = $ref->getProperty('accessKeys');
+        $current = $keysProp->getValue() ?? [];
+        $current[$accessKeyId] = $data;
+        $keysProp->setValue(null, $current);
+    }
+
     public function testListBucketsEmpty(): void
     {
+        $this->injectAccessKey('wildcard-key', ['secret_key' => 's', 'allowed_buckets' => ['*'], 'file_max_size' => 0]);
+
         $request = $this->createRequest('GET', '/');
         $response = new Response();
 
         ob_start();
-        $this->controller->listBuckets($request, $response);
+        $this->controller->listBuckets($request, $response, 'wildcard-key');
         $output = ob_get_clean();
 
         $this->assertStringContainsString('ListAllMyBucketsResult', $output);
@@ -62,11 +73,13 @@ class BucketControllerTest extends TestCase
         $this->storage->createBucket('test-bucket-a');
         $this->storage->createBucket('test-bucket-b');
 
+        $this->injectAccessKey('wildcard-key', ['secret_key' => 's', 'allowed_buckets' => ['*'], 'file_max_size' => 0]);
+
         $request = $this->createRequest('GET', '/');
         $response = new Response();
 
         ob_start();
-        $this->controller->listBuckets($request, $response);
+        $this->controller->listBuckets($request, $response, 'wildcard-key');
         $output = ob_get_clean();
 
         $parsed = simplexml_load_string($output);
@@ -77,6 +90,31 @@ class BucketControllerTest extends TestCase
         }
         $this->assertContains('test-bucket-a', $bucketNames);
         $this->assertContains('test-bucket-b', $bucketNames);
+    }
+
+    public function testListBucketsRespectsAccessKeyAcl(): void
+    {
+        $this->storage->createBucket('allowed-bucket');
+        $this->storage->createBucket('forbidden-bucket');
+
+        // Key allowed only on one bucket must not see the other.
+        $this->injectAccessKey('limited-key', ['secret_key' => 's', 'allowed_buckets' => ['allowed-bucket'], 'file_max_size' => 0]);
+
+        $request = $this->createRequest('GET', '/');
+        $response = new Response();
+
+        ob_start();
+        $this->controller->listBuckets($request, $response, 'limited-key');
+        $output = ob_get_clean();
+
+        $parsed = simplexml_load_string($output);
+        $this->assertNotFalse($parsed);
+        $bucketNames = [];
+        foreach ($parsed->Buckets->Bucket as $bucket) {
+            $bucketNames[] = (string)$bucket->Name;
+        }
+        $this->assertContains('allowed-bucket', $bucketNames);
+        $this->assertNotContains('forbidden-bucket', $bucketNames);
     }
 
     public function testListObjectsMaxKeysLimitedByConfig(): void
@@ -257,5 +295,66 @@ class BucketControllerTest extends TestCase
         $this->assertCount(1, $parsed->CommonPrefixes);
         $this->assertEquals('photos/', (string)$parsed->CommonPrefixes->Prefix);
         $this->assertCount(1, $parsed->Contents);
+    }
+
+    // ─── Head Bucket ─────────────────────────────────────────────────
+
+    public function testHeadBucketExisting(): void
+    {
+        $this->storage->createBucket('head-bucket');
+
+        $request = $this->createRequest('HEAD', '/head-bucket');
+        $response = new Response();
+
+        ob_start();
+        $this->controller->headBucket($request, $response);
+        $output = ob_get_clean();
+
+        $this->assertSame('', $output);
+    }
+
+    public function testHeadBucketMissingThrowsNoSuchBucket(): void
+    {
+        $request = $this->createRequest('HEAD', '/missing-head-bucket');
+
+        try {
+            $this->controller->headBucket($request, new Response());
+            $this->fail('Expected NoSuchBucket exception');
+        } catch (\S3Gateway\Exception\S3Exception $e) {
+            $this->assertEquals('NoSuchBucket', $e->getS3Code());
+            $this->assertEquals(404, $e->getHttpStatus());
+        }
+    }
+
+    // ─── Get Bucket Location ─────────────────────────────────────────
+
+    public function testGetBucketLocation(): void
+    {
+        $this->storage->createBucket('location-bucket');
+
+        $request = $this->createRequest('GET', '/location-bucket', 'location');
+        $response = new Response();
+
+        ob_start();
+        $this->controller->getBucketLocation($request, $response);
+        $output = ob_get_clean();
+
+        $parsed = simplexml_load_string($output);
+        $this->assertNotFalse($parsed);
+        $this->assertEquals('LocationConstraint', $parsed->getName());
+        $this->assertSame('', trim((string)$parsed));
+    }
+
+    public function testGetBucketLocationMissingThrowsNoSuchBucket(): void
+    {
+        $request = $this->createRequest('GET', '/missing-location-bucket', 'location');
+
+        try {
+            $this->controller->getBucketLocation($request, new Response());
+            $this->fail('Expected NoSuchBucket exception');
+        } catch (\S3Gateway\Exception\S3Exception $e) {
+            $this->assertEquals('NoSuchBucket', $e->getS3Code());
+            $this->assertEquals(404, $e->getHttpStatus());
+        }
     }
 }

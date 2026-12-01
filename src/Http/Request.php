@@ -3,6 +3,7 @@
 namespace S3Gateway\Http;
 
 use S3Gateway\Config;
+use S3Gateway\Exception\S3Exception;
 use S3Gateway\Logger;
 
 class Request
@@ -18,6 +19,12 @@ class Request
     private string $bucket = '';
     private string $key = '';
     private array $queryParams = [];
+
+    /** Stream chunk size for php://input reads. */
+    private const STREAM_CHUNK_SIZE = 65536;
+
+    /** Headers that must never appear in debug logs. */
+    private const SENSITIVE_HEADERS = ['authorization', 'x-amz-security-token', 'cookie'];
 
     public function __construct()
     {
@@ -111,6 +118,11 @@ class Request
         if (Config::appDebug()) {
             Logger::debug("[Request] Method: {$this->method}, URI: {$this->uri}");
             foreach ($headers as $name => $value) {
+                // Never log credentials: secrets would end up in the log file.
+                if (in_array(strtolower($name), self::SENSITIVE_HEADERS, true)) {
+                    Logger::debug("[Request] Header: {$name}: [redacted]");
+                    continue;
+                }
                 Logger::debug("[Request] Header: {$name}: {$value}");
             }
         }
@@ -130,54 +142,231 @@ class Request
             return '';
         }
 
-        // Decide chunked decoding by headers, not by body content sniffing.
-        // Sniffing the body is unsafe: a binary PUT whose first bytes happen to
-        // look like a hex chunk size would be silently truncated.
+        // Only aws-chunked (Content-Encoding) is decoded manually: no SAPI
+        // de-chunks it. HTTP Transfer-Encoding: chunked is already de-chunked
+        // by the web server before PHP sees it, so decoding it again would
+        // corrupt the body (behavior differs across Apache/FPM/nginx).
         $contentEncoding = $this->getHeader('Content-Encoding');
-        $transferEncoding = $this->getHeader('Transfer-Encoding');
 
         if ($contentEncoding !== null && stripos($contentEncoding, 'aws-chunked') !== false) {
             return $this->decodeAwsChunked($body);
         }
 
-        if ($transferEncoding !== null && stripos($transferEncoding, 'chunked') !== false) {
-            return $this->decodeChunked($body);
-        }
-
         return $body;
     }
 
-    private function decodeChunked(string $body): string
+    /**
+     * Read the (decoded) body with a hard byte cap, throwing EntityTooLarge
+     * when exceeded. Used by XML endpoints so a chunked request cannot force
+     * unbounded buffering into memory.
+     */
+    public function readBodyLimited(int $maxBytes): string
     {
-        $decoded = '';
-        $pos = 0;
-        $len = strlen($body);
+        $body = $this->body ?? $this->readBody();
 
-        while ($pos < $len) {
-            $lineEnd = strpos($body, "\r\n", $pos);
-            if ($lineEnd === false) {
-                break;
-            }
-
-            $size = hexdec(trim(substr($body, $pos, $lineEnd - $pos)));
-            if ($size === 0) {
-                break;
-            }
-
-            $dataStart = $lineEnd + 2;
-            if ($dataStart + $size > $len) {
-                break;
-            }
-
-            $decoded .= substr($body, $dataStart, $size);
-            $pos = $dataStart + $size + 2;
+        if ($maxBytes > 0 && strlen($body) > $maxBytes) {
+            throw S3Exception::entityTooLarge(strlen($body), $maxBytes);
         }
 
-        return $decoded;
+        return $this->body = $body;
+    }
+
+    /**
+     * Stream the request body into $sink in chunks, enforcing $maxBytes while
+     * streaming (0 = no limit). Handles aws-chunked (Content-Encoding)
+     * framing transparently; HTTP chunked is assumed already de-chunked by
+     * the SAPI. Returns the total decoded byte count.
+     *
+     * $inputStream is a test seam: when provided, it is used instead of
+     * php://input.
+     */
+    public function streamBody(callable $sink, int $maxBytes = 0, $inputStream = null): int
+    {
+        if ($this->method === 'HEAD') {
+            return 0;
+        }
+
+        // If authentication already buffered the body (SigV4 without an
+        // x-amz-content-sha256 header reads it to hash the payload), feed
+        // from the cache: php://input is a one-shot stream and cannot be
+        // re-read without losing the request data.
+        if ($this->body !== null) {
+            $total = 0;
+            $length = strlen($this->body);
+            $pos = 0;
+            while ($pos < $length) {
+                $chunk = substr($this->body, $pos, self::STREAM_CHUNK_SIZE);
+                $pos += strlen($chunk);
+                $total += strlen($chunk);
+                if ($maxBytes > 0 && $total > $maxBytes) {
+                    throw S3Exception::entityTooLarge($total, $maxBytes);
+                }
+                $sink($chunk);
+            }
+            $this->assertCompleteBody($total);
+            return $total;
+        }
+
+        $input = $inputStream ?? @fopen('php://input', 'rb');
+        if ($input === false) {
+            $this->assertCompleteBody(0);
+            return 0;
+        }
+
+        try {
+            $contentEncoding = $this->getHeader('Content-Encoding');
+            if ($contentEncoding !== null && stripos($contentEncoding, 'aws-chunked') !== false) {
+                $total = $this->streamAwsChunked($input, $sink, $maxBytes);
+                $this->assertCompleteBody($total);
+                return $total;
+            }
+
+            $total = 0;
+            while (!feof($input)) {
+                $chunk = fread($input, self::STREAM_CHUNK_SIZE);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $total += strlen($chunk);
+                if ($maxBytes > 0 && $total > $maxBytes) {
+                    throw S3Exception::entityTooLarge($total, $maxBytes);
+                }
+                $sink($chunk);
+            }
+
+            $this->assertCompleteBody($total);
+            return $total;
+        } finally {
+            fclose($input);
+        }
+    }
+
+    /**
+     * Reject truncated/mismatched request bodies before they are committed to
+     * disk. For aws-chunked requests the authoritative length is
+     * x-amz-decoded-content-length (Content-Length is the encoded size);
+     * otherwise it is Content-Length. Skipped when the header is absent.
+     */
+    private function assertCompleteBody(int $total): void
+    {
+        $contentEncoding = $this->getHeader('Content-Encoding');
+        $awsChunked = $contentEncoding !== null && stripos($contentEncoding, 'aws-chunked') !== false;
+
+        $expected = $this->getHeader($awsChunked ? 'x-amz-decoded-content-length' : 'content-length');
+        if ($expected === null || $expected === '') {
+            return;
+        }
+
+        $expected = (int)$expected;
+        if ($total !== $expected) {
+            throw S3Exception::incompleteBody(
+                "Expected {$expected} bytes, but received {$total}."
+            );
+        }
+    }
+
+    /**
+     * Streaming aws-chunked decoder: "hex-size;ext\r\n<data>\r\n" frames,
+     * terminating on a zero-size frame. Trailers after the final frame are
+     * ignored (chunk signatures are not verified — documented limitation).
+     *
+     * A malformed frame or a truncated stream throws (IncompleteBody /
+     * InvalidRequest) instead of silently storing a partial object.
+     */
+    private function streamAwsChunked($input, callable $sink, int $maxBytes): int
+    {
+        $total = 0;
+        $buffer = '';
+
+        while (true) {
+            $header = $this->readLineFrom($input, $buffer);
+            if ($header === null) {
+                // EOF before a terminating 0 frame -> truncated stream.
+                throw S3Exception::incompleteBody('Truncated aws-chunked body: missing terminating frame.');
+            }
+
+            $header = trim($header);
+            if ($header === '') {
+                continue;
+            }
+
+            $semicolonPos = strpos($header, ';');
+            $sizeHex = trim($semicolonPos !== false ? substr($header, 0, $semicolonPos) : $header);
+
+            if ($sizeHex === '' || !ctype_xdigit($sizeHex)) {
+                throw S3Exception::invalidRequest("Malformed aws-chunked chunk size: {$sizeHex}");
+            }
+
+            $size = hexdec($sizeHex);
+
+            if ($size === 0) {
+                break; // Final frame; trailers ignored.
+            }
+
+            $remaining = $size;
+            while ($remaining > 0) {
+                if ($buffer === '') {
+                    $read = fread($input, min($remaining, self::STREAM_CHUNK_SIZE));
+                    if ($read === false || $read === '') {
+                        throw S3Exception::incompleteBody('Truncated aws-chunked body: unexpected EOF mid-chunk.');
+                    }
+                    $buffer = $read;
+                }
+
+                $take = min($remaining, strlen($buffer));
+                $data = substr($buffer, 0, $take);
+                $buffer = substr($buffer, $take);
+                $remaining -= $take;
+                $total += $take;
+
+                if ($maxBytes > 0 && $total > $maxBytes) {
+                    throw S3Exception::entityTooLarge($total, $maxBytes);
+                }
+
+                $sink($data);
+            }
+
+            // Consume the CRLF after the chunk data.
+            $this->readLineFrom($input, $buffer);
+        }
+
+        return $total;
+    }
+
+    /**
+     * Read one CRLF-terminated line from $input, using (and refilling) the
+     * shared $buffer. Returns null on EOF without a line.
+     */
+    private function readLineFrom($input, string &$buffer): ?string
+    {
+        while (true) {
+            $pos = strpos($buffer, "\r\n");
+            if ($pos !== false) {
+                $line = substr($buffer, 0, $pos);
+                $buffer = substr($buffer, $pos + 2);
+                return $line;
+            }
+
+            $read = fread($input, self::STREAM_CHUNK_SIZE);
+            if ($read === false || $read === '') {
+                if ($buffer !== '') {
+                    $line = $buffer;
+                    $buffer = '';
+                    return $line;
+                }
+                return null;
+            }
+
+            $buffer .= $read;
+        }
     }
 
     /**
      * Decode AWS chunked encoding: hex(size);chunk-signature=signature\r\n data\r\n
+     *
+     * Buffered variant (used when the body was already read into memory).
+     * Malformed frames or a truncated body throw instead of returning a
+     * silently-shortened payload.
      */
     private function decodeAwsChunked(string $body): string
     {
@@ -188,14 +377,18 @@ class Request
         while ($pos < $len) {
             $lineEnd = strpos($body, "\r\n", $pos);
             if ($lineEnd === false) {
-                break;
+                throw S3Exception::incompleteBody('Truncated aws-chunked body: missing frame terminator.');
             }
 
             $chunkHeader = substr($body, $pos, $lineEnd - $pos);
             $semicolonPos = strpos($chunkHeader, ';');
-            $sizeHex = $semicolonPos !== false
-                ? trim(substr($chunkHeader, 0, $semicolonPos))
-                : trim($chunkHeader);
+            $sizeHex = trim($semicolonPos !== false
+                ? substr($chunkHeader, 0, $semicolonPos)
+                : $chunkHeader);
+
+            if ($sizeHex === '' || !ctype_xdigit($sizeHex)) {
+                throw S3Exception::invalidRequest("Malformed aws-chunked chunk size: {$sizeHex}");
+            }
 
             $size = hexdec($sizeHex);
             if ($size === 0) {
@@ -204,7 +397,7 @@ class Request
 
             $dataStart = $lineEnd + 2;
             if ($dataStart + $size > $len) {
-                break;
+                throw S3Exception::incompleteBody('Truncated aws-chunked body: chunk extends past end of body.');
             }
 
             $decoded .= substr($body, $dataStart, $size);

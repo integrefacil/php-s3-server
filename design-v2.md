@@ -52,12 +52,14 @@ HTTP 请求
 | ListBuckets | GET | `/` | 列出 data 目录下所有合法 bucket 子目录 |
 | CreateBucket | PUT | `/{bucket}` | 创建目录，已存在返回 `BucketAlreadyExists` (409) |
 | DeleteBucket | DELETE | `/{bucket}` | 仅空 bucket 可删（含 `.multipart` 残留时自动清理）；检查与删除非原子，允许并发竞态 |
+| HeadBucket | HEAD | `/{bucket}` | bucket 存在返回 200，不存在返回 404；无响应 body |
+| GetBucketLocation | GET | `/{bucket}?location` | 返回空的 `LocationConstraint`（us-east-1 语义） |
 | ListObjects (V1) | GET | `/{bucket}` | 支持 `prefix` / `marker` / `max-keys` / `delimiter` / `encoding-type` |
 | ListObjectsV2 | GET | `/{bucket}?list-type=2` | 支持 `prefix` / `continuation-token` / `start-after` / `fetch-owner` / `delimiter` / `encoding-type` |
 
 > `max-keys` 上限由 `MAX_KEYS` 配置（默认 100000）；`continuation-token` 采用 URL-safe base64(`lastKey`) 编码。
 
-> **结果缓存**：为缓解大 bucket 全量扫描的磁盘压力，将完整扫描结果缓存于 `./tmp/listbuckets/{bucket}.json`。格式为 JSON 数组，每元素为 `[key, size, mtime, etag]` 四元组（紧凑存储，避免字段名冗余）。若缓存文件存在且年龄（按文件 mtime 判断）小于 `LIST_BUCKETS_CACHE_TIMEOUT`（默认 60 秒），直接载入并在内存中执行 prefix 过滤、delimiter 分组与分页；否则重新扫描文件系统并更新缓存。带分页参数（marker / continuation-token / max-keys / delimiter / prefix）的请求同样走缓存，复用同一份完整扫描结果。写入/删除对象后最多在 TTL 内可能返回旧列表（弱一致性）。
+> **结果缓存**：为缓解大 bucket 全量扫描的磁盘压力，将完整扫描结果缓存于 `{TMP_DIR}/listbuckets/{bucket}.json`。格式为 JSON 数组，每元素为 `[key, size, mtime, etag]` 四元组（紧凑存储，避免字段名冗余）。若缓存文件存在且年龄（按文件 mtime 判断）小于 `LIST_BUCKETS_CACHE_TIMEOUT`（默认 60 秒），直接载入并在内存中执行 prefix 过滤、delimiter 分组与分页；否则重新扫描文件系统并更新缓存。带分页参数（marker / continuation-token / max-keys / delimiter / prefix）的请求同样走缓存，复用同一份完整扫描结果。API 写入（PUT/DELETE/COPY/分片完成）会立即失效缓存；仅当绕过 API 直接写文件时，TTL 内才可能返回旧列表。
 
 > **已知限制**：缓存未命中时仍递归扫描整个 bucket 目录后排序分页。后续可按纯文件系统特性进一步优化：prefix 命中真实子目录时直接进入该子目录扫描（目录收敛）；使用 delimiter 时只扫描到该层级（提前截断）；利用目录项字典序对 marker 做目录内二分定位。
 
@@ -65,20 +67,20 @@ HTTP 请求
 
 | 操作 | 方法 | 路径 | 说明 |
 | --- | --- | --- | --- |
-| PutObject | PUT | `/{bucket}/{key}` | 整体上传，body 一次性载入内存；超过 `MAX_UPLOAD_SIZE` 的大文件必须走 Multipart |
+| PutObject | PUT | `/{bucket}/{key}` | body 流式写入磁盘，边写边限流（per-key / 全局上限）；超过 `MAX_UPLOAD_SIZE` 的大文件必须走 Multipart；客户端发送的 `Content-MD5` 在提交前校验 |
 | CopyObject | PUT | `/{bucket}/{key}` | 通过 `X-Amz-Copy-Source` 头触发，服务端复制 |
 | GetObject | GET | `/{bucket}/{key}` | 支持 `Range: bytes=` 单段范围请求（206） |
 | HeadObject | HEAD | `/{bucket}/{key}` | 返回 size/content-type/etag/last-modified/accept-ranges |
 | DeleteObject | DELETE | `/{bucket}/{key}` | 删除后清理空目录 |
-| DeleteObjects | POST | `/{bucket}?delete` | 批量删除，单次上限 1000 key，XML 请求/响应 |
+| DeleteObjects | POST | `/{bucket}?delete` | 批量删除，单次上限 1000 key，XML 请求/响应；支持 `Quiet` 模式 |
 
 ### 4.3 Multipart Upload
 
 | 操作 | 方法 | 路径 | 说明 |
 | --- | --- | --- | --- |
 | CreateMultipartUpload | POST | `/{bucket}/{key}?uploads` | 返回 32 位 hex `uploadId` |
-| UploadPart | PUT | `/{bucket}/{key}?partNumber=N&uploadId=ID` | partNumber ∈ [1, 10000] |
-| CompleteMultipartUpload | POST | `/{bucket}/{key}?uploadId=ID` | 校验各 part ETag 后原子组装 |
+| UploadPart | PUT | `/{bucket}/{key}?partNumber=N&uploadId=ID` | partNumber ∈ [1, 10000]；客户端发送的 `Content-MD5` 在提交前校验 |
+| CompleteMultipartUpload | POST | `/{bucket}/{key}?uploadId=ID` | 组装时按 part 内容校验 ETag 后原子组装；最终 ETag 为内容 MD5（与 HEAD/GET/List 一致） |
 | AbortMultipartUpload | DELETE | `/{bucket}/{key}?uploadId=ID` | 删除 `.multipart/{uploadId}` 目录 |
 | ListParts | GET | `/{bucket}/{key}?uploadId=ID` | 按 partNumber 升序返回 |
 
@@ -119,7 +121,8 @@ HTTP 请求
 | Bucket | `{dataDir}/{bucket}` |
 | Object | `{dataDir}/{bucket}/{key}` （key 中的 `/` 映射为目录层级） |
 | Multipart Parts | `{dataDir}/{bucket}/.multipart/{uploadId}/{partNumber}` |
-| List 扫描结果缓存 | `{project}/tmp/listbuckets/{bucket}.json`（JSON 数组，每元素 `[key, size, mtime, etag]`） |
+| List 扫描结果缓存 | `{TMP_DIR}/listbuckets/{bucket}.json`（JSON 数组，每元素 `[key, size, mtime, etag]`）；`TMP_DIR` 配置，默认 `{projectParent}/tmp` |
+| 错误日志 | `LOG_FILE` 配置，默认 `{projectParent}/error_log`（位于 Web 根之外） |
 
 约定：
 
@@ -138,9 +141,9 @@ HTTP 请求
 | size | 读取文件大小 |
 | mtime | 读取文件修改时间（UTC 输出） |
 | mime | 通过 MIME 检测推断，失败回退 `application/octet-stream` |
-| etag | 基于 key 与 size 计算的哈希（非内容哈希）；多段上传的 composite etag 同样基于此公式 |
+| etag | 内容 MD5（AWS 语义）：恒为 `md5(content)`，PUT / Copy / HEAD / GET / ListObjects / CompleteMultipartUpload 全端点一致 |
 
-> ETag 计算方式与 AWS 标准不同（不基于内容 MD5），属于已知的兼容性取舍，旨在避免读盘计算哈希。客户端不应将 ETag 作为内容校验依据。
+> ETag 从磁盘按需重算（`md5_file`，进程内按 path+size+mtime 记忆化），即使绕过 API 直接写文件也能保持一致；列表缓存（默认 60s TTL）摊薄该开销。代价是 HEAD/GET/Range 请求以及 ListObjects/ListParts 缓存未命中时需完整读盘。AWS 的组合分片 ETag（`md5(md5(part1)..md5(partN))-N`）有意不输出，因为那需要持久化逐对象元数据。
 
 ## 9. 错误处理
 
@@ -164,6 +167,10 @@ HTTP 请求
 | InvalidPart | 400 | part 文件缺失或 ETag 不匹配 |
 | InvalidRange | 416 | Range 不可满足 |
 | EntityTooLarge | 400 | 超出 `file_max_size` |
+| XAmzContentSHA256Mismatch | 400 | 签名 payload 哈希与实际 body 不符 |
+| BadDigest | 400 | `Content-MD5` 与实际 body 不符 |
+| InvalidDigest | 400 | `Content-MD5` 不是合法的 16 字节 base64 |
+| IncompleteBody | 400 | body 短于 `Content-Length` / `x-amz-decoded-content-length`，或 aws-chunked 帧被截断/格式错误 |
 | ExpiredToken | 400 | 时间偏移过大或 presigned URL 过期 |
 | MethodNotAllowed | 405 | 不支持的 HTTP 方法 |
 | InternalError | 500 | 未预期异常 |
@@ -184,6 +191,8 @@ HTTP 请求
 | MULTIPART_UPLOAD_TTL | 否 | `86400` | 分片上传残留超时秒数，超时由清理脚本删除 |
 | LIST_BUCKETS_CACHE_TIMEOUT | 否 | `60` | ListObjects 结果缓存有效期，单位秒 |
 | TRUST_PROXY_HEADERS | 否 | `false` | 是否信任 X-Forwarded-*（反向代理后开启） |
+| LOG_FILE | 否 | `../error_log` | 错误日志文件；相对路径基于项目根解析，默认位于项目上级目录 |
+| TMP_DIR | 否 | `../tmp` | 列表缓存目录；相对路径基于项目根解析，默认位于项目上级目录 |
 
 **按键配置（`[keys.{accessKeyId}]`）**
 
@@ -210,6 +219,6 @@ HTTP 请求
 - 跨区域复制、传输加速
 - 完整的 Presigned URL（POST / PUT 不支持）
 - 多段上传的 `x-amz-server-side-encryption`、`x-amz-storage-class` 等扩展头
-- 对象内容级 ETag（与 AWS 标准不同的已知取舍）
+- aws-chunked 分片签名与 checksum trailers 的密码学校验（`STREAMING-*-TRAILER` 请求被接受，trailers 被忽略）
 - 虚拟主机风格寻址（host-style bucket），仅支持 path-style
 - SigV2 与 Bearer Token 认证（已弃用）

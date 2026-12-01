@@ -138,4 +138,32 @@ class MultipartControllerTest extends TestCase
             $this->assertEquals(400, $e->getHttpStatus());
         }
     }
+
+    public function testUploadPartRejectsBadContentMd5WithoutStoringPart(): void
+    {
+        $this->storage->createBucket('mp-md5-bucket');
+        $uploadId = bin2hex(random_bytes(16));
+        $this->storage->createMultipartUpload('mp-md5-bucket', $uploadId);
+
+        $_SERVER['HTTP_CONTENT_MD5'] = base64_encode(md5('other part', true));
+        try {
+            $request = $this->createRequest(
+                'PUT',
+                '/mp-md5-bucket/merged.txt',
+                'partNumber=1&uploadId=' . $uploadId
+            );
+            $bodyRef = new \ReflectionProperty(Request::class, 'body');
+            $bodyRef->setValue($request, 'part data');
+
+            $this->controller->uploadPart($request, new Response(), 'wildcard-key');
+            $this->fail('Expected BadDigest exception');
+        } catch (S3Exception $e) {
+            $this->assertEquals('BadDigest', $e->getS3Code());
+            $this->assertEquals(400, $e->getHttpStatus());
+        } finally {
+            unset($_SERVER['HTTP_CONTENT_MD5']);
+        }
+
+        $this->assertNull($this->storage->getMetaReader()->getPartMeta('mp-md5-bucket', $uploadId, 1));
+    }
 }

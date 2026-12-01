@@ -116,7 +116,8 @@ class XmlResponse
         string $encodingType = ''
     ): string {
         $isTruncated = $nextContinuationToken !== '';
-        $keyCount = count($files);
+        // AWS semantics: KeyCount covers Contents AND CommonPrefixes.
+        $keyCount = count($files) + count($commonPrefixes);
 
         $data = [
             'Name' => $bucket,
@@ -263,13 +264,25 @@ class XmlResponse
         ], self::rootElement('CopyObjectResult'), false);
     }
 
-    public static function deleteObjects(array $deleted, array $errors): string
+    public static function bucketLocation(string $region = 'us-east-1'): string
+    {
+        // O S3 real devolve um LocationConstraint vazio para us-east-1.
+        return ArrayToXml::convert(
+            ['LocationConstraint' => $region === 'us-east-1' ? '' : $region],
+            self::rootElement('LocationConstraint'),
+            false
+        );
+    }
+
+    public static function deleteObjects(array $deleted, array $errors, bool $quiet = false): string
     {
         $data = [];
 
         $deletedNodes = [];
-        foreach ($deleted as $key) {
-            $deletedNodes[] = ['Key' => $key];
+        if (!$quiet) {
+            foreach ($deleted as $key) {
+                $deletedNodes[] = ['Key' => $key];
+            }
         }
         if (!empty($deletedNodes)) {
             $data['Deleted'] = $deletedNodes;

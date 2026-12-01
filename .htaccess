@@ -1,9 +1,5 @@
-<IfModule mod_headers.c>
-    Header always set Access-Control-Allow-Origin "*"
-    Header always set Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS, HEAD"
-    Header always set Access-Control-Allow-Headers "*"
-    Header always set Access-Control-Max-Age "86400"
-</IfModule>
+# CORS é emitido pela aplicação (src/Http/Router.php) para funcionar tanto em
+# Apache quanto em nginx e também nas respostas de erro/arquivo.
 
 <IfModule mod_rewrite.c>
     RewriteEngine On

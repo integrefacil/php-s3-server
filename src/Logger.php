@@ -73,13 +73,11 @@ class Logger
             return;
         }
 
+        // Create the file if missing. No chmod: the file keeps the process
+        // umask instead of being made world-writable (the old 0666 behavior
+        // let local users inject log entries).
         if (!file_exists(self::$logFile)) {
             @touch(self::$logFile);
-            @chmod(self::$logFile, 0666);
-        }
-
-        if (file_exists(self::$logFile) && !is_writable(self::$logFile)) {
-            @chmod(self::$logFile, 0666);
         }
     }
 

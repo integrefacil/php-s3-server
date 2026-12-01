@@ -6,10 +6,7 @@ while (ob_get_level() > 0) {
 
 ini_set('output_buffering', '0');
 ini_set('implicit_flush', '1');
-ini_set('display_errors', '1');
 error_reporting(E_ALL);
-
-define('ERROR_LOG_FILE', __DIR__ . '/error_log');
 
 require_once __DIR__ . '/vendor/autoload.php';
 
@@ -24,7 +21,13 @@ if (file_exists($legacyConfig) && !file_exists($newConfig)) {
 // to match the "Z" suffix emitted by XmlResponse and the RFC 7232 HTTP-date spec.
 date_default_timezone_set('UTC');
 
-S3Gateway\Logger::init(ERROR_LOG_FILE);
+// Errors go to the log file; display_errors only in debug mode so production
+// responses never leak paths or stack traces to clients.
+ini_set('display_errors', \S3Gateway\Config::appDebug() ? '1' : '0');
+
+// Log file defaults to the project parent directory (outside the webroot);
+// override via the LOG_FILE config key.
+S3Gateway\Logger::init(S3Gateway\Config::logFile());
 
 set_error_handler(function($errno, $errstr, $errfile, $errline) {
     S3Gateway\Logger::error(sprintf("Error [%d]: %s in %s:%d", $errno, $errstr, $errfile, $errline));
