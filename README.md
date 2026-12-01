@@ -223,11 +223,19 @@ Requirements and setup:
    npm ci && npm run build:admin
    ```
 
-Features: dashboard (bytes, objects, disk, limits, error log), bucket
-create/delete, object browse/download/delete, upload attributed to
+The UI is Basecoat 1.3 (Luma) themed with the shadcn preset `b6tOz1yIk`:
+olive palette, Inter (self-hosted variable font) and the default `0.625rem`
+radius. The layout follows the shadcn `dashboard-01` block (inset sidebar,
+KPI cards with gradient, SVG area chart, audit table) ported to Twig and
+Basecoat because `dashboard-01` itself is React-only. Compiled assets live in
+`assets/admin/` and are served by PHP, so the panel needs no Node at runtime.
+
+Features: dashboard (KPI cards, per-bucket SVG chart, filterable audit
+table), bucket create/delete, object browse/download/delete, upload attributed to
 `ADMIN_UPLOAD_KEY` (respecting that key's quota, `file_max_size`,
 `MAX_OBJECT_SIZE` and `MIN_FREE_SPACE`), access-key CRUD and rotation, global
-settings, multipart cleanup, usage reconciliation, audit log and optional TOTP.
+settings (limits, admin host, upload key, error log), multipart cleanup,
+usage reconciliation, audit log and optional TOTP.
 
 Security notes:
 

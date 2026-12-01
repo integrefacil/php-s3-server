@@ -36,8 +36,8 @@
 
 ## UI
 
-- [x] T20 Basecoat Luma layout, sidebar, auth layout, flash/CSRF partials.
-- [x] T21 Templates: login, TOTP, dashboard, buckets, objects, upload, keys, settings, audit, error.
+- [x] T20 dashboard-01-style inset shell (sidebar, header, content panel), auth layout, flash/CSRF partials.
+- [x] T21 Templates: login, TOTP, dashboard (KPI cards, SVG chart, audit table), buckets, objects, upload, keys, settings, audit, error.
 - [x] T22 `admin.js` without inline handlers (CSP-safe).
 
 ## Tests and docs
@@ -54,4 +54,4 @@
 - PHPStan level 5: no errors.
 - Rector dry-run: no changes.
 - S3 E2E: 66/66.
-- Admin E2E: 28/28.
+- Admin E2E: 29/29.

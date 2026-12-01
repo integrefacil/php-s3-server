@@ -58,8 +58,15 @@ unchanged).
 
 ## UI
 
-Basecoat 1.3.0, style pack **Luma**, compiled with Tailwind 4.3 into
-`assets/admin/app.css` and committed. Basecoat's runtime and a small
+Basecoat 1.3.0, style pack **Luma**, themed with the shadcn preset
+`b6tOz1yIk` (olive base/theme, Inter, default radius), with the layout ported
+from the shadcn `dashboard-01` block: inset sidebar/content panel, header,
+gradient KPI cards, dependency-free SVG area chart and the audit table.
+`dashboard-01` is React-only, so its structure is reproduced in Twig/Basecoat
+instead of adding React, Recharts and dnd-kit to the panel. Tailwind 4.3
+compiles `admin-ui/theme.css` and `admin-ui/inset.css` into
+`assets/admin/app.css`, and both the CSS and the self-hosted Inter variable
+font are committed. Basecoat's runtime and a small
 `admin.js` (sidebar toggle, confirm dialogs, copy button) are self-hosted, so
 the CSP stays `script-src 'self'`. Twig templates use autoescaping and
 `strict_variables`.
