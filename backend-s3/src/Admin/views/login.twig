@@ -1,0 +1,29 @@
+{% extends 'auth_layout.twig' %}
+
+{% block title %}Sign in{% endblock %}
+
+{% block content %}
+    <div class="card">
+        <header>
+            <h2>Sign in</h2>
+            <p>Use your administrator credentials.</p>
+        </header>
+        <section>
+            <form method="post" action="{{ admin_path }}/login" class="space-y-4">
+                {% include 'partials/csrf.twig' %}
+                <div role="group" class="field">
+                    <label for="username">Username</label>
+                    <input id="username" name="username" value="{{ username|default('') }}" autocomplete="username" required autofocus>
+                </div>
+                <div role="group" class="field">
+                    <label for="password">Password</label>
+                    <input id="password" type="password" name="password" autocomplete="current-password" required>
+                </div>
+                <button class="btn w-full">Sign in</button>
+            </form>
+        </section>
+    </div>
+    <p class="text-muted-foreground text-center text-xs">
+        Provision users with <code>php admin.php user:create</code>.
+    </p>
+{% endblock %}

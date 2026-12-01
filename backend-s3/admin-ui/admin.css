@@ -1,0 +1,5 @@
+@import "tailwindcss";
+@import "basecoat-css/luma";
+
+/* Twig templates are the only source of utility classes used by the panel. */
+@source "../src/Admin/views";

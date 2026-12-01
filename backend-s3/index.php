@@ -51,9 +51,18 @@ set_exception_handler(function($e) {
     echo '<Error><Code>InternalError</Code><Message>Internal server error</Message></Error>';
 });
 
+use S3Gateway\Admin\AdminRouter;
 use S3Gateway\Http\Router;
 
 try {
+    // The admin panel owns its path prefix and bypasses S3 SigV4 entirely.
+    // When ADMIN_ENABLED is false this is a no-op and /admin stays a bucket.
+    $admin = new AdminRouter();
+    if ($admin->matches()) {
+        $admin->handle();
+        return;
+    }
+
     $router = new Router();
     $router->handle();
 } catch (Throwable $e) {

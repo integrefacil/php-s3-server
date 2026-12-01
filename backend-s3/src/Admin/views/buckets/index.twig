@@ -1,0 +1,70 @@
+{% extends 'layout.twig' %}
+
+{% block title %}Buckets{% endblock %}
+{% block page_title %}Buckets{% endblock %}
+
+{% block content %}
+    <div class="card">
+        <header>
+            <h2>Create bucket</h2>
+            <p>Bucket names follow the S3 rules: 3-63 lowercase letters, numbers, dots and hyphens.</p>
+        </header>
+        <section>
+            <form method="post" action="{{ admin_path }}/buckets/create" class="flex flex-wrap items-end gap-3">
+                {% include 'partials/csrf.twig' %}
+                <div role="group" class="field grow">
+                    <label for="bucket">Bucket name</label>
+                    <input id="bucket" name="bucket" required pattern="[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]" placeholder="my-bucket">
+                </div>
+                <button class="btn">Create</button>
+            </form>
+        </section>
+    </div>
+
+    <div class="card">
+        <header>
+            <h2>All buckets</h2>
+            <p>{{ buckets|length }} bucket(s).</p>
+        </header>
+        <section>
+            {% if buckets is empty %}
+                <p class="text-muted-foreground text-sm">No buckets yet. Create the first one above.</p>
+            {% else %}
+                <div class="table-container">
+                    <table class="table">
+                        <thead>
+                        <tr><th>Bucket</th><th>Objects</th><th>Bytes</th><th>Pending</th><th class="text-end">Actions</th></tr>
+                        </thead>
+                        <tbody>
+                        {% for bucket in buckets %}
+                            <tr>
+                                <td><a href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">{{ bucket.name }}</a></td>
+                                <td>{{ bucket.objects }}</td>
+                                <td>{{ bucket.bytes|bytes }}</td>
+                                <td>{{ bucket.pending_parts }} ({{ bucket.pending_bytes|bytes }})</td>
+                                <td>
+                                    <div class="flex items-center justify-end gap-2">
+                                        <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">Browse</a>
+                                        <details>
+                                            <summary class="btn" data-variant="destructive" data-size="sm">Delete</summary>
+                                            <form method="post" action="{{ admin_path }}/buckets/delete" class="mt-2 space-y-2" data-confirm="Delete bucket {{ bucket.name }}? This cannot be undone.">
+                                                {% include 'partials/csrf.twig' %}
+                                                <input type="hidden" name="bucket" value="{{ bucket.name }}">
+                                                <div role="group" class="field">
+                                                    <label for="confirm-{{ loop.index }}">Type the bucket name</label>
+                                                    <input id="confirm-{{ loop.index }}" name="confirm" required>
+                                                </div>
+                                                <button class="btn" data-variant="destructive" data-size="sm">Confirm delete</button>
+                                            </form>
+                                        </details>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </section>
+    </div>
+{% endblock %}

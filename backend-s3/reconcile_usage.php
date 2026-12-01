@@ -12,6 +12,11 @@ declare(strict_types=1);
  * doing it out of band avoids a slow first upload.
  */
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 require_once __DIR__ . '/bootstrap.php';
 
 date_default_timezone_set('UTC');

@@ -1,0 +1,28 @@
+{% for message in flash %}
+    {% if message.type == 'secret' %}
+        <div class="card">
+            <header>
+                <h2>Secret shown once</h2>
+                <p>Store it now. It cannot be retrieved later; rotate the key if you lose it.</p>
+            </header>
+            <section>
+                <code class="block w-full overflow-x-auto rounded-md border p-3 font-mono text-sm">{{ message.message }}</code>
+                <button type="button" class="btn mt-3" data-variant="outline" data-size="sm" data-copy="{{ message.message }}">Copy secret</button>
+            </section>
+        </div>
+    {% elseif message.type == 'error' %}
+        <div class="alert" data-variant="destructive" role="alert">
+            <h2>Something went wrong</h2>
+            <section>{{ message.message }}</section>
+        </div>
+    {% elseif message.type == 'success' %}
+        <div class="alert" role="status">
+            <h2>Done</h2>
+            <section>{{ message.message }}</section>
+        </div>
+    {% else %}
+        <div class="alert" role="status">
+            <section>{{ message.message }}</section>
+        </div>
+    {% endif %}
+{% endfor %}

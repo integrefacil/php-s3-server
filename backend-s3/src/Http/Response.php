@@ -137,7 +137,11 @@ class Response
         // previous implementation which left backslashes and control chars loose.
         $asciiFallback = preg_replace('/[^\x20-\x7e]/', '_', $filename);
         $asciiFallback = str_replace('"', '\\"', $asciiFallback);
-        $disposition = 'inline; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($filename);
+        // S3 GET keeps the historical "inline" disposition; the admin panel
+        // forces "attachment" so a stored HTML object can never render on the
+        // panel origin.
+        $dispositionType = ($options['disposition'] ?? 'inline') === 'attachment' ? 'attachment' : 'inline';
+        $disposition = $dispositionType . '; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($filename);
 
         http_response_code($statusCode);
         header('Content-Type: ' . $mimeType);

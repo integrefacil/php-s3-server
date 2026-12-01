@@ -1,0 +1,106 @@
+{% extends 'layout.twig' %}
+
+{% block title %}{{ bucket }}{% endblock %}
+{% block page_title %}{{ bucket }}{% endblock %}
+{% block page_subtitle %}{{ objects|length }} object(s) on this page{% endblock %}
+
+{% block content %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Breadcrumb">
+            <ol class="flex items-center gap-2 text-sm">
+                <li><a href="{{ admin_path }}/buckets">Buckets</a></li>
+                <li aria-hidden="true">/</li>
+                <li><span class="text-muted-foreground">{{ bucket }}</span></li>
+            </ol>
+        </nav>
+        <div class="flex items-center gap-2">
+            {% if uploads_enabled %}
+                <a class="btn" data-size="sm" href="{{ admin_path }}/objects/upload?bucket={{ bucket|url_encode }}">Upload object</a>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="card">
+        <header>
+            <h2>Browse</h2>
+            <p>Prefix and delimiter follow the S3 listing semantics.</p>
+        </header>
+        <section>
+            <form method="get" action="{{ admin_path }}/objects" class="flex flex-wrap items-end gap-3">
+                <input type="hidden" name="bucket" value="{{ bucket }}">
+                <div role="group" class="field grow">
+                    <label for="prefix">Prefix</label>
+                    <input id="prefix" name="prefix" value="{{ prefix }}" placeholder="folder/">
+                </div>
+                <div role="group" class="field">
+                    <label for="recursive">Listing mode</label>
+                    <select id="recursive" name="delimiter">
+                        <option value="/" {{ delimiter == '/' ? 'selected' : '' }}>Folders</option>
+                        <option value="" {{ delimiter == '' ? 'selected' : '' }}>Recursive</option>
+                    </select>
+                </div>
+                <button class="btn" data-variant="outline">Apply</button>
+            </form>
+        </section>
+    </div>
+
+    <div class="card">
+        <header>
+            <h2>Contents</h2>
+        </header>
+        <section>
+            {% if prefixes is empty and objects is empty %}
+                <p class="text-muted-foreground text-sm">This prefix is empty.</p>
+            {% else %}
+                <div class="table-container">
+                    <table class="table">
+                        <thead>
+                        <tr><th>Key</th><th>Size</th><th>Modified</th><th class="text-end">Actions</th></tr>
+                        </thead>
+                        <tbody>
+                        {% for common in prefixes %}
+                            <tr>
+                                <td>
+                                    <a href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ common|url_encode }}&delimiter={{ delimiter|url_encode }}">
+                                        {{ common }}
+                                    </a>
+                                </td>
+                                <td>—</td>
+                                <td>—</td>
+                                <td></td>
+                            </tr>
+                        {% endfor %}
+                        {% for object in objects %}
+                            <tr>
+                                <td><code class="break-all">{{ object.key }}</code></td>
+                                <td>{{ object.size|bytes }}</td>
+                                <td>{{ object.mtime|datetime }}</td>
+                                <td>
+                                    <div class="flex items-center justify-end gap-2">
+                                        <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/objects/download?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">Download</a>
+                                        <a class="btn" data-variant="ghost" data-size="sm" href="{{ admin_path }}/objects/link?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">Presigned link</a>
+                                        <form method="post" action="{{ admin_path }}/objects/delete" data-confirm="Delete {{ object.key }}?">
+                                            {% include 'partials/csrf.twig' %}
+                                            <input type="hidden" name="bucket" value="{{ bucket }}">
+                                            <input type="hidden" name="key" value="{{ object.key }}">
+                                            <button class="btn" data-variant="destructive" data-size="sm">Delete</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if truncated %}
+                    <div class="mt-4">
+                        <a class="btn" data-variant="outline"
+                           href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ prefix|url_encode }}&delimiter={{ delimiter|url_encode }}&after={{ next_marker|url_encode }}">
+                            Next page
+                        </a>
+                    </div>
+                {% endif %}
+            {% endif %}
+        </section>
+    </div>
+{% endblock %}

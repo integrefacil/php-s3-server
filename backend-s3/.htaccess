@@ -1,6 +1,18 @@
 # CORS é emitido pela aplicação (src/Http/Router.php) para funcionar tanto em
 # Apache quanto em nginx e também nas respostas de erro/arquivo.
 
+# Defence in depth: never serve templates, migrations or CLI scripts even if
+# mod_rewrite is unavailable. The panel itself is served by index.php at
+# /admin, not by these files.
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.(twig|sql|neon|md)$">
+        Require all denied
+    </FilesMatch>
+    <FilesMatch "^(admin|cleanup_multipart|reconcile_usage)\.php$">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 

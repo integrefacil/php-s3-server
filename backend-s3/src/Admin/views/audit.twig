@@ -1,0 +1,79 @@
+{% extends 'layout.twig' %}
+
+{% block title %}Audit{% endblock %}
+{% block page_title %}Audit log{% endblock %}
+{% block page_subtitle %}{{ total }} entr{{ total == 1 ? 'y' : 'ies' }}{% endblock %}
+
+{% block content %}
+    <div class="card">
+        <header>
+            <h2>Filter</h2>
+        </header>
+        <section>
+            <form method="get" action="{{ admin_path }}/audit" class="flex flex-wrap items-end gap-3">
+                <div role="group" class="field">
+                    <label for="action">Action</label>
+                    <select id="action" name="action">
+                        <option value="">All actions</option>
+                        {% for action in actions %}
+                            <option value="{{ action }}" {{ filters.action == action ? 'selected' : '' }}>{{ action }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div role="group" class="field">
+                    <label for="actor">Actor</label>
+                    <input id="actor" name="actor" value="{{ filters.actor }}" placeholder="username">
+                </div>
+                <button class="btn" data-variant="outline">Apply</button>
+            </form>
+        </section>
+    </div>
+
+    <div class="card">
+        <header>
+            <h2>Entries</h2>
+            <p>Page {{ page }} of {{ pages }}.</p>
+        </header>
+        <section>
+            {% if entries is empty %}
+                <p class="text-muted-foreground text-sm">No entries match the filter.</p>
+            {% else %}
+                <div class="table-container">
+                    <table class="table">
+                        <thead>
+                        <tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Details</th></tr>
+                        </thead>
+                        <tbody>
+                        {% for entry in entries %}
+                            <tr>
+                                <td class="whitespace-nowrap">{{ entry.at|datetime }}</td>
+                                <td>{{ entry.actor ?? '—' }}</td>
+                                <td><code>{{ entry.action }}</code></td>
+                                <td class="break-all">{{ entry.target ?? '—' }}</td>
+                                <td>{{ entry.ip ?? '—' }}</td>
+                                <td>
+                                    {% if entry.meta is not empty %}
+                                        <code class="text-xs">{{ entry.meta|json_encode }}</code>
+                                    {% else %}
+                                        —
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="mt-4 flex items-center gap-2">
+                    {% if page > 1 %}
+                        <a class="btn" data-variant="outline" data-size="sm"
+                           href="{{ admin_path }}/audit?page={{ page - 1 }}&action={{ filters.action|url_encode }}&actor={{ filters.actor|url_encode }}">Previous</a>
+                    {% endif %}
+                    {% if page < pages %}
+                        <a class="btn" data-variant="outline" data-size="sm"
+                           href="{{ admin_path }}/audit?page={{ page + 1 }}&action={{ filters.action|url_encode }}&actor={{ filters.actor|url_encode }}">Next</a>
+                    {% endif %}
+                </div>
+            {% endif %}
+        </section>
+    </div>
+{% endblock %}

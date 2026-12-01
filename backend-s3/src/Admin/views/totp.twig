@@ -1,0 +1,25 @@
+{% extends 'auth_layout.twig' %}
+
+{% block title %}Two-factor code{% endblock %}
+
+{% block content %}
+    <div class="card">
+        <header>
+            <h2>Two-factor authentication</h2>
+            <p>Enter the 6-digit code from your authenticator app.</p>
+        </header>
+        <section>
+            <form method="post" action="{{ admin_path }}/login/totp" class="space-y-4">
+                {% include 'partials/csrf.twig' %}
+                <div role="group" class="field">
+                    <label for="code">Code</label>
+                    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required autofocus>
+                </div>
+                <button class="btn w-full">Verify</button>
+            </form>
+        </section>
+        <footer>
+            <a class="btn" data-variant="ghost" data-size="sm" href="{{ admin_path }}/login">Back</a>
+        </footer>
+    </div>
+{% endblock %}

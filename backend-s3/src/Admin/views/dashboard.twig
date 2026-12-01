@@ -1,0 +1,171 @@
+{% extends 'layout.twig' %}
+
+{% block title %}Dashboard{% endblock %}
+{% block page_title %}Dashboard{% endblock %}
+
+{% block content %}
+    {% for warning in warnings %}
+        <div class="alert" data-variant="destructive" role="alert">
+            <h2>Configuration warning</h2>
+            <section>{{ warning }}</section>
+        </div>
+    {% endfor %}
+
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div class="card" data-size="sm">
+            <header><h3>Stored bytes</h3></header>
+            <section><p class="text-2xl font-semibold">{{ totals.bytes|bytes }}</p></section>
+        </div>
+        <div class="card" data-size="sm">
+            <header><h3>Objects</h3></header>
+            <section><p class="text-2xl font-semibold">{{ totals.objects }}</p></section>
+        </div>
+        <div class="card" data-size="sm">
+            <header><h3>Multipart in flight</h3></header>
+            <section>
+                <p class="text-2xl font-semibold">{{ totals.pending_parts }}</p>
+                <p class="text-muted-foreground text-sm">{{ totals.pending_bytes|bytes }}</p>
+            </section>
+        </div>
+        <div class="card" data-size="sm">
+            <header><h3>Disk free</h3></header>
+            <section>
+                {% if disk.free is null %}
+                    <p class="text-muted-foreground text-sm">Unavailable</p>
+                {% else %}
+                    <p class="text-2xl font-semibold">{{ disk.free|bytes }}</p>
+                    {% if disk.total is not null %}
+                        <p class="text-muted-foreground text-sm">of {{ disk.total|bytes }}</p>
+                    {% endif %}
+                {% endif %}
+            </section>
+        </div>
+    </div>
+
+    <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card">
+            <header>
+                <h2>Limits</h2>
+                <p>Global values from the gateway configuration.</p>
+            </header>
+            <section>
+                <div class="table-container">
+                    <table class="table">
+                        <tbody>
+                        <tr><td>Max request / part</td><td>{{ limits.max_upload == 0 ? 'unlimited' : limits.max_upload|bytes }}</td></tr>
+                        <tr><td>Max object size</td><td>{{ limits.max_object == 0 ? 'unlimited' : limits.max_object|bytes }}</td></tr>
+                        <tr><td>Default key quota</td><td>{{ limits.storage_quota == 0 ? 'unlimited' : limits.storage_quota|bytes }}</td></tr>
+                        <tr><td>Default object cap</td><td>{{ limits.max_objects == 0 ? 'unlimited' : limits.max_objects }}</td></tr>
+                        <tr><td>Minimum free space</td><td>{{ limits.min_free_space == 0 ? 'disabled' : limits.min_free_space|bytes }}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+            <footer>
+                <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/settings">Edit settings</a>
+            </footer>
+        </div>
+
+        <div class="card">
+            <header>
+                <h2>Panel uploads</h2>
+                <p>Uploads through this panel are attributed to a single access key.</p>
+            </header>
+            <section>
+                {% if upload is null %}
+                    <p class="text-muted-foreground text-sm">Disabled. Set <code>ADMIN_UPLOAD_KEY</code> in the settings to enable file uploads from the panel.</p>
+                {% else %}
+                    <div class="table-container">
+                        <table class="table">
+                            <tbody>
+                            <tr><td>Access key</td><td><code>{{ upload.key }}</code></td></tr>
+                            <tr><td>Status</td><td>{{ upload.known ? 'configured' : 'not found in config.ini' }}</td></tr>
+                            <tr><td>Quota</td><td>{{ upload.quota == 0 ? 'unlimited' : upload.quota|bytes }}</td></tr>
+                            <tr><td>Used</td><td>{{ upload.usage.bytes|bytes }} · {{ upload.usage.objects }} objects</td></tr>
+                            <tr><td>Object cap</td><td>{{ upload.max_objects == 0 ? 'unlimited' : upload.max_objects }}</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                {% endif %}
+            </section>
+        </div>
+    </div>
+
+    <div class="card">
+        <header>
+            <h2>Buckets</h2>
+            <p>{{ buckets|length }} bucket(s).</p>
+            <div class="card-action">
+                <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/buckets">Manage</a>
+            </div>
+        </header>
+        <section>
+            {% if buckets is empty %}
+                <p class="text-muted-foreground text-sm">No buckets yet.</p>
+            {% else %}
+                <div class="table-container">
+                    <table class="table">
+                        <thead>
+                        <tr><th>Bucket</th><th>Objects</th><th>Bytes</th><th>Pending</th></tr>
+                        </thead>
+                        <tbody>
+                        {% for bucket in buckets %}
+                            <tr>
+                                <td><a href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">{{ bucket.name }}</a></td>
+                                <td>{{ bucket.objects }}</td>
+                                <td>{{ bucket.bytes|bytes }}</td>
+                                <td>{{ bucket.pending_parts }} ({{ bucket.pending_bytes|bytes }})</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </section>
+    </div>
+
+    <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card">
+            <header>
+                <h2>Recent activity</h2>
+                <div class="card-action">
+                    <a class="btn" data-variant="ghost" data-size="sm" href="{{ admin_path }}/audit">Open audit</a>
+                </div>
+            </header>
+            <section>
+                {% if audit is empty %}
+                    <p class="text-muted-foreground text-sm">No audit entries yet.</p>
+                {% else %}
+                    <div class="table-container">
+                        <table class="table">
+                            <tbody>
+                            {% for entry in audit %}
+                                <tr>
+                                    <td>{{ entry.at|datetime }}</td>
+                                    <td><code>{{ entry.action }}</code></td>
+                                    <td>{{ entry.target ?? '—' }}</td>
+                                    <td>{{ entry.actor ?? '—' }}</td>
+                                </tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% endif %}
+            </section>
+        </div>
+
+        <div class="card">
+            <header>
+                <h2>Error log</h2>
+                <p class="text-xs">{{ config_file }}</p>
+            </header>
+            <section>
+                {% if log is empty %}
+                    <p class="text-muted-foreground text-sm">No log entries.</p>
+                {% else %}
+                    <pre class="max-h-80 overflow-auto rounded-md border p-3 text-xs">{{ log|join("\n") }}</pre>
+                {% endif %}
+            </section>
+        </div>
+    </div>
+{% endblock %}

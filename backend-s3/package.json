@@ -1,0 +1,12 @@
+{
+  "name": "s3-gateway-admin-ui",
+  "private": true,
+  "description": "Build tooling for the admin panel assets (dev only; production ships the compiled files).",
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "basecoat-css": "1.3.0"
+  },
+  "scripts": {
+    "build:admin": "tailwindcss -i admin-ui/admin.css -o assets/admin/app.css --minify && cp node_modules/basecoat-css/dist/js/all.min.js assets/admin/basecoat.min.js && cp admin-ui/admin.js assets/admin/admin.js"
+  }
+}

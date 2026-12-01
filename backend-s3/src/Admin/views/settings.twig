@@ -1,0 +1,127 @@
+{% extends 'layout.twig' %}
+
+{% block title %}Settings{% endblock %}
+{% block page_title %}Settings{% endblock %}
+
+{% block content %}
+    <div class="card">
+        <header>
+            <h2>Runtime</h2>
+            <p>Read-only values. ADMIN_ENABLED and ADMIN_PATH are only changed in config.ini to avoid locking yourself out.</p>
+        </header>
+        <section>
+            <div class="table-container">
+                <table class="table">
+                    <tbody>
+                    <tr><td>Panel enabled</td><td>{{ admin_enabled ? 'yes' : 'no' }}</td></tr>
+                    <tr><td>Panel path</td><td><code>{{ admin_path }}</code></td></tr>
+                    <tr><td>Config file</td><td><code>{{ config_file }}</code></td></tr>
+                    <tr><td>Admin database</td><td><code>{{ db_file }}</code></td></tr>
+                    <tr><td>Data directory</td><td><code>{{ data_dir }}</code></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <form method="post" action="{{ admin_path }}/settings" class="space-y-6">
+        {% include 'partials/csrf.twig' %}
+
+        <div class="card">
+            <header>
+                <h2>Limits</h2>
+                <p>Sizes are in KiB. Zero means unlimited for the size fields.</p>
+            </header>
+            <section class="grid gap-4 md:grid-cols-2">
+                <div role="group" class="field">
+                    <label for="MAX_UPLOAD_SIZE">Max request / part (KiB)</label>
+                    <input id="MAX_UPLOAD_SIZE" name="MAX_UPLOAD_SIZE" value="{{ general.MAX_UPLOAD_SIZE|default('8192') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="MAX_OBJECT_SIZE">Max object size (KiB)</label>
+                    <input id="MAX_OBJECT_SIZE" name="MAX_OBJECT_SIZE" value="{{ general.MAX_OBJECT_SIZE|default('0') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="STORAGE_QUOTA">Default key quota (KiB)</label>
+                    <input id="STORAGE_QUOTA" name="STORAGE_QUOTA" value="{{ general.STORAGE_QUOTA|default('0') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="MAX_OBJECTS">Default object cap</label>
+                    <input id="MAX_OBJECTS" name="MAX_OBJECTS" value="{{ general.MAX_OBJECTS|default('0') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="MIN_FREE_SPACE">Minimum free disk (KiB)</label>
+                    <input id="MIN_FREE_SPACE" name="MIN_FREE_SPACE" value="{{ general.MIN_FREE_SPACE|default('0') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="MULTIPART_UPLOAD_TTL">Multipart TTL (seconds)</label>
+                    <input id="MULTIPART_UPLOAD_TTL" name="MULTIPART_UPLOAD_TTL" value="{{ general.MULTIPART_UPLOAD_TTL|default('86400') }}" inputmode="numeric">
+                </div>
+                <div role="group" class="field">
+                    <label for="LIST_BUCKETS_CACHE_TIMEOUT">List buckets cache (seconds)</label>
+                    <input id="LIST_BUCKETS_CACHE_TIMEOUT" name="LIST_BUCKETS_CACHE_TIMEOUT" value="{{ general.LIST_BUCKETS_CACHE_TIMEOUT|default('60') }}" inputmode="numeric">
+                </div>
+            </section>
+        </div>
+
+        <div class="card">
+            <header>
+                <h2>Panel</h2>
+                <p>Changing ADMIN_HOST takes effect on the next request. Make sure the new host resolves before saving.</p>
+            </header>
+            <section class="grid gap-4 md:grid-cols-2">
+                <div role="group" class="field">
+                    <label for="ADMIN_HOST">Admin host (empty = any host)</label>
+                    <input id="ADMIN_HOST" name="ADMIN_HOST" value="{{ general.ADMIN_HOST|default('') }}" placeholder="admin.example.com">
+                </div>
+                <div role="group" class="field">
+                    <label for="ADMIN_UPLOAD_KEY">Upload access key (empty = uploads disabled)</label>
+                    <input id="ADMIN_UPLOAD_KEY" name="ADMIN_UPLOAD_KEY" value="{{ general.ADMIN_UPLOAD_KEY|default('') }}" placeholder="tenant-a">
+                </div>
+                <div role="group" class="field">
+                    <label for="S3_PUBLIC_HOST">S3 public host (for presigned links)</label>
+                    <input id="S3_PUBLIC_HOST" name="S3_PUBLIC_HOST" value="{{ general.S3_PUBLIC_HOST|default('') }}" placeholder="s3.example.com">
+                </div>
+                <div class="space-y-3">
+                    {% for field in bool_fields %}
+                        {% set raw = general[field]|default('') %}
+                        <div role="group" class="field" data-orientation="horizontal">
+                            <input id="{{ field }}" name="{{ field }}" type="checkbox" role="switch" value="1" {% if raw in ['true', '1', 'on', 'yes'] %}checked{% endif %}>
+                            <label for="{{ field }}">{{ field }}</label>
+                        </div>
+                    {% endfor %}
+                </div>
+            </section>
+            <footer>
+                <button class="btn">Save settings</button>
+            </footer>
+        </div>
+    </form>
+
+    <div class="grid gap-4 lg:grid-cols-2">
+        <div class="card">
+            <header>
+                <h2>Multipart cleanup</h2>
+                <p>Removes unfinished uploads older than the configured TTL.</p>
+            </header>
+            <section>
+                <form method="post" action="{{ admin_path }}/maintenance/multipart" data-confirm="Remove expired multipart uploads now?">
+                    {% include 'partials/csrf.twig' %}
+                    <button class="btn" data-variant="outline">Run cleanup</button>
+                </form>
+            </section>
+        </div>
+        <div class="card">
+            <header>
+                <h2>Usage reconciliation</h2>
+                <p>Rebuilds the byte/object counters from the filesystem.</p>
+            </header>
+            <section>
+                <form method="post" action="{{ admin_path }}/maintenance/reconcile" data-confirm="Rebuild usage counters from disk?">
+                    {% include 'partials/csrf.twig' %}
+                    <button class="btn" data-variant="outline">Rebuild counters</button>
+                </form>
+            </section>
+        </div>
+    </div>
+{% endblock %}

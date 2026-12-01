@@ -6,7 +6,11 @@
     "require": {
         "php": "~8.5.0",
         "spatie/array-to-xml": "^3.4",
-        "symfony/filesystem": "^7.4"
+        "symfony/filesystem": "^7.4",
+        "twig/twig": "^3.31"
+    },
+    "suggest": {
+        "ext-pdo_sqlite": "Required only when the admin panel is enabled (ADMIN_ENABLED=true)."
     },
     "require-dev": {
         "phpstan/phpstan": "^2.0",
@@ -33,7 +37,10 @@
     "scripts": {
         "test": "@php vendor/bin/phpunit",
         "test:e2e": "python3 tests/e2e/full_test.py",
+        "test:e2e:admin": "python3 tests/e2e/admin_test.py",
         "usage:reconcile": "@php reconcile_usage.php",
+        "admin:migrate": "@php admin.php migrate",
+        "admin:user": "@php admin.php user:create",
         "analyse": "@php vendor/bin/phpstan analyse --no-progress",
         "rector": "@php vendor/bin/rector process --dry-run --no-progress-bar",
         "check": [
