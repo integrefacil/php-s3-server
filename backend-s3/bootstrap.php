@@ -9,8 +9,8 @@ declare(strict_types=1);
  *
  * 1. Monorepo (this repository):
  *      repo/
+ *        .s3-monorepo       <- marker that identifies the repository layout
  *        backend-s3/        <- webroot / application root
- *        backend-panel/
  *        data/              <- default object storage (outside the webroot)
  *      config.ini           <- in the repo PARENT by default
  *      tmp/
@@ -32,11 +32,12 @@ declare(strict_types=1);
 $appRoot = __DIR__;
 $parent = dirname($appRoot);
 
-// A sibling backend-panel/ directory marks the monorepo layout. The release
-// archive contains only the gateway, so it keeps the standalone layout.
+// The committed `.s3-monorepo` marker identifies the repository layout. The
+// release archive contains only the gateway (and therefore no marker), so it
+// keeps the standalone layout.
 $projectRoot = getenv('S3_PROJECT_ROOT');
 if ($projectRoot === false || $projectRoot === '') {
-    $projectRoot = is_dir($parent . '/backend-panel') ? $parent : $appRoot;
+    $projectRoot = is_file($parent . '/.s3-monorepo') ? $parent : $appRoot;
 }
 
 if (!defined('S3_APP_ROOT')) {

@@ -16,7 +16,7 @@ class Config
     private static ?array $config = null;
     private static ?array $accessKeys = null;
 
-    private static function appRoot(): string
+    public static function appRoot(): string
     {
         return defined('S3_APP_ROOT') ? S3_APP_ROOT : dirname(__DIR__);
     }
@@ -30,7 +30,7 @@ class Config
         $appRoot = self::appRoot();
         $parent = dirname($appRoot);
 
-        return is_dir($parent . '/backend-panel') ? $parent : $appRoot;
+        return is_file($parent . '/.s3-monorepo') ? $parent : $appRoot;
     }
 
     private static function runtimeRoot(): string
@@ -203,6 +203,28 @@ class Config
         return (int)self::get('LIST_BUCKETS_CACHE_TIMEOUT', self::DEFAULT_LIST_BUCKETS_CACHE_TIMEOUT);
     }
 
+    /**
+     * Access key ids defined in the config file. Used by the admin panel to
+     * pick a key that can read a bucket when generating links.
+     *
+     * @return list<string>
+     */
+    public static function accessKeyIds(): array
+    {
+        self::load();
+
+        return array_keys(self::$accessKeys);
+    }
+
+    /**
+     * Public host of the S3 gateway, used when the admin panel runs on a
+     * different host (ADMIN_HOST). Empty means "use the current request host".
+     */
+    public static function s3PublicHost(): string
+    {
+        return strtolower(trim((string)self::get('S3_PUBLIC_HOST', '')));
+    }
+
     public static function getSecretKey(string $accessKeyId): ?string
     {
         self::load();
@@ -324,5 +346,89 @@ class Config
         }
 
         return self::resolvePath(trim((string)$dir));
+    }
+
+    // ─── Admin panel ───────────────────────────────────────────────────
+
+    /**
+     * Whether the admin panel routes are enabled. Defaults to false so an
+     * existing gateway keeps its exact behaviour after an upgrade; the panel
+     * also shadows a bucket named like ADMIN_PATH, so enabling it is explicit.
+     */
+    public static function adminEnabled(): bool
+    {
+        $value = strtolower(trim((string)self::get('ADMIN_ENABLED', 'false')));
+
+        // Accept the values PHP's INI scanner can produce for `true`
+        // (quoted "true", unquoted 1/on/yes) so a hand-edited config works.
+        return in_array($value, ['true', '1', 'on', 'yes'], true);
+    }
+
+    /**
+     * URL path prefix of the panel. Always normalized to a leading slash and
+     * no trailing slash (except for the root, which is rejected).
+     */
+    public static function adminPath(): string
+    {
+        $path = trim((string)self::get('ADMIN_PATH', '/admin'));
+
+        if ($path === '' || $path === '/') {
+            return '/admin';
+        }
+
+        if (!str_starts_with($path, '/')) {
+            $path = '/' . $path;
+        }
+
+        return rtrim($path, '/');
+    }
+
+    /**
+     * Host the panel is allowed to answer on. Empty means "any host" (useful
+     * for development); production deployments should pin the admin host so
+     * objects served by the gateway cannot share the panel origin.
+     */
+    public static function adminHost(): string
+    {
+        $host = strtolower(trim((string)self::get('ADMIN_HOST', '')));
+
+        // Strip an optional port and a trailing dot so `ADMIN_HOST=admin.test:8443`
+        // and `admin.test.` compare equal to the request Host header.
+        $host = preg_replace('/:\d+$/', '', $host) ?? $host;
+
+        return rtrim($host, '.');
+    }
+
+    /**
+     * Access key whose quotas and usage account for uploads made through the
+     * panel. Empty disables panel uploads entirely.
+     */
+    public static function adminUploadKey(): string
+    {
+        return trim((string)self::get('ADMIN_UPLOAD_KEY', ''));
+    }
+
+    /**
+     * SQLite database that holds admin-only state (users, sessions, audit,
+     * settings history). The S3 data plane never reads it.
+     */
+    public static function adminDatabaseFile(): string
+    {
+        $default = Path::join(self::runtimeRoot(), 'admin.sqlite');
+        $file = self::env('S3_ADMIN_DB') ?? self::get('ADMIN_DB');
+
+        if ($file === null || trim((string)$file) === '') {
+            return $default;
+        }
+
+        return self::resolvePath(trim((string)$file));
+    }
+
+    /**
+     * Path of the config file the panel edits (same file the gateway reads).
+     */
+    public static function configFile(): string
+    {
+        return self::env('S3_CONFIG_FILE') ?? Path::join(self::runtimeRoot(), 'config.ini');
     }
 }

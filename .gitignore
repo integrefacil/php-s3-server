@@ -1,7 +1,6 @@
 # Composer
 /vendor/
 /backend-s3/vendor/
-/backend-panel/vendor/
 composer.phar
 
 # PHPUnit
@@ -10,6 +9,8 @@ composer.phar
 
 # Runtime data (never commit objects, config or secrets)
 /config.ini
+/config.ini.bak-*
+/config.ini.lock
 /.config.ini
 /backend-s3/.config.ini
 /data/
@@ -17,15 +18,16 @@ composer.phar
 /error_log
 /backend-s3/data/
 
-# Panel runtime
-/backend-panel/.env
-/backend-panel/.env.*
-!/backend-panel/.env.example
-/backend-panel/storage/*.key
-/backend-panel/storage/logs/*
-/backend-panel/node_modules/
-/backend-panel/public/build/
-/backend-panel/public/hot
+# Admin panel runtime (SQLite lives outside the webroot in production)
+/admin.sqlite
+/admin.sqlite-wal
+/admin.sqlite-shm
+/backend-s3/admin.sqlite
+/backend-s3/admin.sqlite-wal
+/backend-s3/admin.sqlite-shm
+
+# Admin UI build tooling (compiled assets in backend-s3/assets/admin are tracked)
+/backend-s3/node_modules/
 
 # Python tooling
 __pycache__/
