@@ -16,6 +16,7 @@
 - 基于内容的 ETag（对象内容 MD5，PUT/HEAD/GET/List 全端点一致）
 - 纯文件系统存储（无需数据库）
 - 流式上传并限制大小（整数 KB，边写边限流）
+- 可选的按密钥存储/对象配额与磁盘保留空间（非 S3 标准）
 - 按密钥限制存储桶访问（List/Copy/Read/Write 全覆盖）
 - ListObjects 结果缓存（写入后自动失效），优化大桶性能
 - CORS 预检，显式声明允许/暴露的 header（不依赖 .htaccess）
@@ -140,6 +141,10 @@ E2E 测试不会触碰真实的 `config.ini`。
 | `MAX_KEYS` | 单次列举最大返回对象数 | `100000` |
 | `MAX_TIMESTAMP_SKEW` | 认证时间偏移最大秒数 | `300` |
 | `MAX_UPLOAD_SIZE` | 单次请求 body 与单分片大小上限（KB） | `8192`（8MB） |
+| `MAX_OBJECT_SIZE` | 整个对象大小上限（含分片合并，KB；`0` = 不限制） | `0` |
+| `STORAGE_QUOTA` | 每个密钥的默认存储配额（KB；`0` = 不限制） | `0` |
+| `MAX_OBJECTS` | 每个密钥的默认对象/inode 上限（`0` = 不限制） | `0` |
+| `MIN_FREE_SPACE` | `DATA_DIR` 所在文件系统必须保留的可用空间（KB；`0` = 关闭） | `0` |
 | `MULTIPART_UPLOAD_TTL` | 分片上传残留超时秒数，超时由清理脚本删除 | `86400` |
 | `LIST_BUCKETS_CACHE_TIMEOUT` | ListObjects 结果缓存有效期（秒） | `60` |
 | `TRUST_PROXY_HEADERS` | 是否信任 X-Forwarded-* 头（反向代理后开启） | `false` |
@@ -163,7 +168,66 @@ file_max_size=10240
 |------|------|------|
 | `secret_key` | 是 | 认证密钥 |
 | `allowed_buckets` | 否 | 可访问的存储桶列表（逗号分隔），或 `*` 表示所有（默认：`*`） |
-| `file_max_size` | 否 | 最大上传大小（单位 KB），未设置则不限制 |
+| `file_max_size` | 否 | 单个**对象**最大大小（单位 KB），未设置则不限制 |
+| `storage_quota` | 否 | 该密钥的总字节配额（KB），覆盖 `STORAGE_QUOTA`；`0` = 不限制 |
+| `max_objects` | 否 | 该密钥的对象上限，覆盖 `MAX_OBJECTS`；`0` = 不限制 |
+
+省略某个密钥的限制时继承全局默认值；显式写 `0` 表示该密钥不限制。
+
+### 存储限制（非 S3 标准扩展）
+
+以下能力**不存在于** AWS S3 或 Cloudflare R2。S3/R2 没有按桶或按密钥的存储上限：
+容量由计费/账户限制控制，磁盘或 inode 耗尽对客户端不可见。依赖
+`QuotaExceeded`、`InsufficientStorage`、`storage_quota` 或 `max_objects`
+的代码在其它 S3 服务上不会得到相同行为。
+
+```ini
+[general]
+# 已存储字节上限（对象 + 上传中的分片），1 GB；0 = 不限制
+STORAGE_QUOTA=1048576
+# 对象/inode 上限，0 = 不限制
+MAX_OBJECTS=50000
+# DATA_DIR 文件系统至少保留 1 GB 可用空间，0 = 关闭
+MIN_FREE_SPACE=1048576
+# 整个对象上限（含分片合并），0 = 不限制
+MAX_OBJECT_SIZE=0
+
+[keys.tenant-a]
+secret_key=...
+allowed_buckets=tenant-a
+# 可选的按密钥覆盖（KB / 对象数）
+storage_quota=524288
+max_objects=25000
+```
+
+执行规则：
+
+- **按密钥，不按桶。** 密钥的用量等于其 `allowed_buckets` 中所列桶的用量之和
+  （`*` 表示所有桶）。多个密钥共享同一个桶时共享同一份用量；需要隔离时请为
+  每个租户分配独立桶。
+- **上传中的分片计入用量。** 分片在完成、取消或被 `cleanup_multipart.php`
+  按 TTL 清理前，一直占用配额和 inode 名额。
+- **并发下配额是软限制。** 每个请求都会按当前用量检查，但并发请求可能短暂
+  超出，最多约为 `并发数 × MAX_UPLOAD_SIZE`。
+- **计数保存在 `data/.usage.json`**，在锁保护下原子更新；文件缺失或损坏时会
+  自动重建。崩溃或恢复备份后运行 `php backend-s3/reconcile_usage.php` 校准。
+- **`MAX_OBJECTS` 是逻辑 inode 上限**，不是文件系统剩余 inode 数（PHP 不暴露
+  `statvfs`）。目录和临时文件也会消耗 inode，请留出余量并用 `df -i` 监控。
+- **`MIN_FREE_SPACE`** 在写入前和写入过程中检查文件系统。默认关闭；生产环境
+  建议设置为 1 GB（`1048576`）。
+
+错误响应：
+
+| 代码 | HTTP | 含义 |
+|---|---|---|
+| `QuotaExceeded` | 403 | 按密钥的字节或对象配额已用尽 |
+| `InsufficientStorage` | 507 | 将突破 `MIN_FREE_SPACE` 保留空间 |
+
+> **行为变更（分片上传）：** 在这些限制加入前，`MAX_UPLOAD_SIZE` 也会校验
+> 合并后的对象，因此分片上传无法超过该值。现在 `MAX_UPLOAD_SIZE` 只限制单次
+> 请求/单个分片；请使用 `MAX_OBJECT_SIZE`（或 `file_max_size`）限制整个对象。
+> 同时，`file_max_size` 现在在 `CompleteMultipartUpload` 时按**总大小**校验，
+> 而不是按分片校验。
 
 ## 支持的操作
 
@@ -186,6 +250,13 @@ file_max_size=10240
 
 ```
 0 3 * * * /usr/bin/php /path/to/simple-php-s3-server/backend-s3/cleanup_multipart.php
+```
+
+启用配额后，在崩溃、恢复备份或手动修改 `data/` 后重建用量计数：
+
+```bash
+php backend-s3/reconcile_usage.php           # 重建并打印汇总
+php backend-s3/reconcile_usage.php --check   # 只打印当前计数
 ```
 
 该脚本与网关使用相同的 `config.ini` 和 `S3_*` 覆盖规则。

@@ -112,15 +112,31 @@ HTTP 请求
 - Bucket 权限：每个 access key 可配置 `allowed_buckets`（`*` 表示全部）。
 - HEAD/GET 签名兼容回退：当签名不匹配时尝试另一种方法，规避部分 Web 服务器把 HEAD 转发为 GET 的行为。
 
-## 6. 请求大小限制
+## 6. 请求与存储限制
 
-采用全局上限与按键配额双层检查：
+采用请求、对象、按键配额和文件系统四层检查：
 
-1. **早期检查**（认证前）：基于 `Content-Length` 头与全局上限比较，拒绝超大请求，避免读 body。
-2. **Per-key 检查**（认证后）：取 `Content-Length` 头与 body 实际长度的较大值，防止 `Content-Length: 0` 伪造；命中则返回 `EntityTooLarge` (400)。
-3. **Multipart 组装检查**：多段上传组装时在落盘前校验最终文件大小。
+1. **早期检查**（认证前）：基于声明的大小与 `MAX_UPLOAD_SIZE` 比较，拒绝超大请求，避免读 body。
+2. **流式预算**（PUT object / UploadPart）：边写边按 `min(MAX_UPLOAD_SIZE, MAX_OBJECT_SIZE, file_max_size, 剩余配额)` 限流；body 不会整体进内存，伪造 `Content-Length` 也无法绕过配额。
+3. **缓冲 body 上限**（POST XML 端点）：`DeleteObjects` / `CompleteMultipartUpload` 的 body 按 `MAX_UPLOAD_SIZE` 读取，超出返回 `EntityTooLarge`。
+4. **Multipart 组装检查**：合并后的对象在替换目标前，按 `MAX_OBJECT_SIZE`、`file_max_size`（整个对象）和按键配额校验。
+5. **文件系统保护**：写入前和写入过程中（每 4 MiB）检查 `MIN_FREE_SPACE`；会突破保留空间的写入返回 `InsufficientStorage` (507)。
 
-全局上限由 `MAX_UPLOAD_SIZE` 配置（默认 8MB），同时约束单次请求 body 与单个分片大小；超过该上限的整对象上传应改用 Multipart。按键配额 `file_max_size` 可在全局上限之上进一步收紧（单位整数 KB）。
+`MAX_UPLOAD_SIZE`（默认 8MB）只限制单次请求/单个分片。更大的整对象应使用 Multipart，并用 `MAX_OBJECT_SIZE`（`0` = 不限制）或按键 `file_max_size` 限制总大小。这与旧行为不同：旧实现也会用 `MAX_UPLOAD_SIZE` 校验合并后的对象。
+
+### 6.1 按密钥配额与 inode 上限（非标准）
+
+AWS S3 和 Cloudflare R2 没有按密钥的存储或 inode 配额；容量属于计费/运维问题。这些限制是本地扩展：
+
+- `STORAGE_QUOTA`（按键默认值，KB）和按键 `storage_quota`。
+- `MAX_OBJECTS`（按键默认值）和按键 `max_objects`。
+- 用量等于该密钥 `allowed_buckets` 中所有桶的用量之和（`*` = 全部）。多个密钥共享同一个桶时共享同一份用量，因此租户应使用独立桶。
+- 用量包含**上传中的分片**，密钥无法通过只传分片不完成来绕过配额；取消或 TTL 清理后释放。
+- 计数保存在 `data/.usage.json`（每个桶的 bytes、objects、pending bytes、pending parts），在 `flock` 保护下原子更新。文件缺失或损坏时在首次写入前从文件系统重建；崩溃/恢复后可用 `reconcile_usage.php` 校准。
+- `MAX_OBJECTS` 统计已存对象和分片。它是逻辑 inode 上限，不是文件系统剩余 inode 数（PHP 不暴露 `statvfs`）；目录和临时文件也会消耗 inode，请留余量。
+- 并发下配额是软限制：每个请求按当前用量检查，N 个并发请求最多可短暂超出 `N × MAX_UPLOAD_SIZE`。
+
+错误：`QuotaExceeded` (403) 和 `InsufficientStorage` (507)。这两个错误码在 AWS S3 和 Cloudflare R2 中都不存在。
 
 ## 7. 存储布局
 
@@ -130,6 +146,7 @@ HTTP 请求
 | Bucket | `{dataDir}/{bucket}` |
 | Object | `{dataDir}/{bucket}/{key}` （key 中的 `/` 映射为目录层级） |
 | Multipart Parts | `{dataDir}/{bucket}/.multipart/{uploadId}/{partNumber}` |
+| 用量计数（配额） | `{dataDir}/.usage.json` + `{dataDir}/.usage.lock`（每桶 bytes、objects、pending parts） |
 | List 扫描结果缓存 | `{TMP_DIR}/listbuckets/{bucket}.json`（JSON 数组，每元素 `[key, size, mtime, etag]`）；`TMP_DIR` 配置，默认 `{projectParent}/tmp` |
 | 错误日志 | `LOG_FILE` 配置，默认 `{projectParent}/error_log`（位于 Web 根之外） |
 
@@ -175,7 +192,9 @@ HTTP 请求
 | MalformedXML | 400 | 请求 XML 解析失败 |
 | InvalidPart | 400 | part 文件缺失或 ETag 不匹配 |
 | InvalidRange | 416 | Range 不可满足 |
-| EntityTooLarge | 400 | 超出 `file_max_size` |
+| EntityTooLarge | 400 | 超出 `MAX_UPLOAD_SIZE`、`MAX_OBJECT_SIZE` 或 `file_max_size` |
+| QuotaExceeded | 403 | 按密钥的字节或对象配额已用尽（非标准） |
+| InsufficientStorage | 507 | 将突破 `MIN_FREE_SPACE` 保留空间（非标准） |
 | XAmzContentSHA256Mismatch | 400 | 签名 payload 哈希与实际 body 不符 |
 | BadDigest | 400 | `Content-MD5` 与实际 body 不符 |
 | InvalidDigest | 400 | `Content-MD5` 不是合法的 16 字节 base64 |
@@ -197,6 +216,10 @@ HTTP 请求
 | MAX_KEYS | 否 | `100000` | 最大返回对象数 |
 | MAX_TIMESTAMP_SKEW | 否 | `300` | 时间偏移最大秒数 |
 | MAX_UPLOAD_SIZE | 否 | `8192` | 单次请求 body 与单分片大小上限，单位 KB（默认 8MB） |
+| MAX_OBJECT_SIZE | 否 | `0` | 整个对象上限（含分片合并），单位 KB；`0` = 不限制 |
+| STORAGE_QUOTA | 否 | `0` | 每个密钥的默认存储配额，单位 KB；`0` = 不限制 |
+| MAX_OBJECTS | 否 | `0` | 每个密钥的默认对象/inode 上限；`0` = 不限制 |
+| MIN_FREE_SPACE | 否 | `0` | 数据所在文件系统必须保留的可用空间，单位 KB；`0` = 关闭 |
 | MULTIPART_UPLOAD_TTL | 否 | `86400` | 分片上传残留超时秒数，超时由清理脚本删除 |
 | LIST_BUCKETS_CACHE_TIMEOUT | 否 | `60` | ListObjects 结果缓存有效期，单位秒 |
 | TRUST_PROXY_HEADERS | 否 | `false` | 是否信任 X-Forwarded-*（反向代理后开启） |
@@ -209,7 +232,9 @@ HTTP 请求
 | --- | --- | --- | --- |
 | secret_key | 是 | - | 密钥 |
 | allowed_buckets | 否 | `*`（不限制） | 允许访问的 bucket，逗号分隔 |
-| file_max_size | 否 | `0`（不限制） | 单文件大小上限，单位整数 KB |
+| file_max_size | 否 | `0`（不限制） | 整个对象大小上限，单位整数 KB |
+| storage_quota | 否 | 继承 `STORAGE_QUOTA` | 该密钥的字节配额（KB）；显式 `0` = 不限制 |
+| max_objects | 否 | 继承 `MAX_OBJECTS` | 该密钥的对象/inode 上限；显式 `0` = 不限制 |
 
 ## 11. 依赖与运行环境
 

@@ -114,16 +114,43 @@ General constraints:
 - Header-auth HEAD/GET signature fallback: when a signature does not match, the alternate method is tried, working around some web servers that forward HEAD as GET.
 - Presigned URLs bind the exact HTTP method (no GET/HEAD fallback), require `X-Amz-Algorithm=AWS4-HMAC-SHA256`, and the credential date must match `X-Amz-Date`.
 
-## 6. Request Size Limits
+## 6. Request and Storage Limits
 
-Layered enforcement of the global upper bound and per-key quota:
+Layered enforcement of request, object, per-key and filesystem limits:
 
-1. **Early check** (pre-auth): Compares the `Content-Length` header against the global upper bound, rejecting oversized requests before reading the body.
-2. **Streaming budget** (PUT object / UploadPart): the body is streamed to disk in chunks and the budget (per-key `file_max_size` falling back to `MAX_UPLOAD_SIZE`) is enforced while streaming — the body is never fully buffered in memory, so chunked requests without `Content-Length` cannot exhaust memory.
-3. **Buffered-body cap** (POST XML endpoints): `DeleteObjects` / `CompleteMultipartUpload` bodies are read with the global cap and rejected with `EntityTooLarge` beyond it.
-4. **Multipart assembly check**: Validates the final file size before persisting during multipart assembly.
+1. **Early check** (pre-auth): Compares the declared size against `MAX_UPLOAD_SIZE`, rejecting oversized requests before reading the body.
+2. **Streaming budget** (PUT object / UploadPart): the body is streamed to disk in chunks while a budget of `min(MAX_UPLOAD_SIZE, MAX_OBJECT_SIZE, file_max_size, remaining quota)` is enforced — the body is never fully buffered, so chunked requests cannot exhaust memory or bypass the quota by lying about `Content-Length`.
+3. **Buffered-body cap** (POST XML endpoints): `DeleteObjects` / `CompleteMultipartUpload` bodies are read with `MAX_UPLOAD_SIZE` and rejected with `EntityTooLarge` beyond it.
+4. **Multipart assembly check**: the assembled object is validated against `MAX_OBJECT_SIZE` and `file_max_size` (whole object), and against the per-key quota, before it replaces the destination.
+5. **Filesystem guard**: `MIN_FREE_SPACE` is checked before and during writes (every 4 MiB); a write that would cross the reserve fails with `InsufficientStorage` (507).
 
-The global upper bound is controlled by `MAX_UPLOAD_SIZE` config (default 8MB), constraining both single-request body and single-part size; whole-object uploads exceeding this limit should use Multipart instead. The per-key quota `file_max_size` can further tighten the limit on top of the global upper bound (unit: integer KB).
+`MAX_UPLOAD_SIZE` (default 8 MB) bounds a single request/part only. Whole-object uploads above it use Multipart; cap them with `MAX_OBJECT_SIZE` (`0` = unlimited) or the per-key `file_max_size`. This is intentionally different from the old behavior, where `MAX_UPLOAD_SIZE` was also applied to the assembled object.
+
+### 6.1 Per-key quotas and inode caps (non-standard)
+
+AWS S3 and Cloudflare R2 have no per-key storage or inode quota; capacity is a
+billing/operational concern. These limits are a local extension:
+
+- `STORAGE_QUOTA` (default per key, KB) and the per-key `storage_quota`.
+- `MAX_OBJECTS` (default per key) and the per-key `max_objects`.
+- Usage is the sum of the buckets in the key's `allowed_buckets` (`*` = all).
+  Keys sharing a bucket share the same usage, so tenants should own separate
+  buckets.
+- Usage includes **in-flight multipart parts**, so a key cannot bypass the
+  quota by uploading parts without completing. Abort/expiry releases them.
+- Counters live in `data/.usage.json` (per-bucket bytes, objects, pending bytes
+  and pending parts), updated atomically under `flock`. A missing or corrupt
+  file is rebuilt from the filesystem before the first mutation; the
+  `reconcile_usage.php` CLI repairs drift after a crash/restore.
+- `MAX_OBJECTS` counts stored objects plus parts. It is a logical inode cap,
+  not the filesystem's free-inode count (PHP has no `statvfs`); directories and
+  temporary files add overhead, so leave headroom.
+- Quotas are soft under concurrency: each request is checked against current
+  usage, but N simultaneous requests can overshoot by up to
+  `N × MAX_UPLOAD_SIZE`.
+
+Errors: `QuotaExceeded` (403) and `InsufficientStorage` (507). Neither code
+exists in AWS S3 or Cloudflare R2.
 
 After the body is written, its SHA-256 is compared against the `x-amz-content-sha256` header (when it is a hex digest): a mismatch returns `XAmzContentSHA256Mismatch` (400) and the stored object/part is rolled back. `UNSIGNED-PAYLOAD` and `STREAMING-*` values skip verification.
 
@@ -135,6 +162,7 @@ After the body is written, its SHA-256 is compared against the `x-amz-content-sh
 | Bucket | `{dataDir}/{bucket}` |
 | Object | `{dataDir}/{bucket}/{key}` (`/` in key maps to directory hierarchy) |
 | Multipart Parts | `{dataDir}/{bucket}/.multipart/{uploadId}/{partNumber}` |
+| Usage counters (quotas) | `{dataDir}/.usage.json` + `{dataDir}/.usage.lock` (per-bucket bytes, objects, pending parts) |
 | List scan result cache | `{tmpDir}/listbuckets/{bucket}.json` (JSON array, each element `[key, size, mtime, etag]`); `TMP_DIR` config, default `{projectParent}/tmp` |
 | Error log | `LOG_FILE` config, default `{projectParent}/error_log` (outside the webroot) |
 
@@ -181,7 +209,9 @@ No independent metadata storage; all read in real time by the storage layer:
 | MalformedXML | 400 | Request XML parsing failed |
 | InvalidPart | 400 | Part file missing or ETag mismatch |
 | InvalidRange | 416 | Range not satisfiable (includes `Content-Range: bytes */size`) |
-| EntityTooLarge | 400 | Exceeds `file_max_size` / `MAX_UPLOAD_SIZE` |
+| EntityTooLarge | 400 | Exceeds `MAX_UPLOAD_SIZE`, `MAX_OBJECT_SIZE` or `file_max_size` |
+| QuotaExceeded | 403 | Per-key byte or object quota exhausted (non-standard) |
+| InsufficientStorage | 507 | Free-space reserve (`MIN_FREE_SPACE`) would be crossed (non-standard) |
 | XAmzContentSHA256Mismatch | 400 | Signed payload hash does not match the sent body |
 | BadDigest | 400 | `Content-MD5` does not match the sent body |
 | InvalidDigest | 400 | `Content-MD5` is not valid base64 of 16 bytes |
@@ -203,6 +233,10 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 | MAX_KEYS | No | `100000` | Maximum number of objects returned |
 | MAX_TIMESTAMP_SKEW | No | `300` | Maximum timestamp skew in seconds |
 | MAX_UPLOAD_SIZE | No | `8192` | Single-request body and single-part size limit, in KB (default 8MB) |
+| MAX_OBJECT_SIZE | No | `0` | Whole-object limit (multipart included), in KB; `0` = no limit |
+| STORAGE_QUOTA | No | `0` | Default per-key storage quota, in KB; `0` = no limit |
+| MAX_OBJECTS | No | `0` | Default per-key object/inode cap; `0` = no limit |
+| MIN_FREE_SPACE | No | `0` | Free disk space that must remain on the data filesystem, in KB; `0` = off |
 | MULTIPART_UPLOAD_TTL | No | `86400` | Multipart upload residual timeout in seconds; expired ones are deleted by the cleanup script |
 | LIST_BUCKETS_CACHE_TIMEOUT | No | `60` | ListObjects result cache validity period, in seconds |
 | TRUST_PROXY_HEADERS | No | `false` | Whether to trust X-Forwarded-* (enable behind a reverse proxy) |
@@ -215,7 +249,9 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 | --- | --- | --- | --- |
 | secret_key | Yes | - | Secret key |
 | allowed_buckets | No | `*` (no limit) | Allowed buckets, comma-separated |
-| file_max_size | No | `0` (no limit) | Single file size limit, in integer KB |
+| file_max_size | No | `0` (no limit) | Whole-object size limit, in integer KB |
+| storage_quota | No | inherits `STORAGE_QUOTA` | Per-key byte quota in KB; explicit `0` = unlimited |
+| max_objects | No | inherits `MAX_OBJECTS` | Per-key object/inode cap; explicit `0` = unlimited |
 
 ## 11. Dependencies and Runtime Environment
 

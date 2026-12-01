@@ -10,7 +10,9 @@ must justify the violation explicitly in its Constitution Check section.
    Objects are files, buckets are directories. Metadata (size, mtime, mime,
    etag) is derived from the filesystem. No database. Sidecar metadata is
    allowed only where recomputing on demand would be prohibitively expensive
-   (currently: none).
+   (currently: none). Aggregate, rebuildable caches (listing scan cache and
+   `.usage.json` quota counters) are not metadata: they must be reconstructible
+   from the filesystem at any time.
 
 2. **Security before convenience.**
    Authorization (bucket ACLs, path traversal, payload integrity) must fail
@@ -51,6 +53,14 @@ must justify the violation explicitly in its Constitution Check section.
    `config.ini` atomically and perform read-only scans for statistics. Object
    metadata remains filesystem-only; the panel database stores only panel
    concerns (users, audit log, settings).
+
+9. **Non-standard extensions are opt-in and documented.**
+   Features that AWS S3 and Cloudflare R2 do not provide (per-key storage and
+   object quotas, free-space reserve) must default to disabled (`0`), be
+   configured through optional keys and be documented as non-standard,
+   including their error codes (`QuotaExceeded`, `InsufficientStorage`) and
+   operational caveats. Portable S3 clients must keep working with the
+   defaults.
 
 ## Governance
 

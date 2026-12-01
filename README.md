@@ -16,6 +16,7 @@ A lightweight S3-compatible object storage server implemented in PHP, using loca
 - Content-based ETags (MD5 of object content, consistent across PUT/HEAD/GET/List)
 - Pure filesystem storage (no database required)
 - Per-key upload size limits (integer KB), enforced while streaming
+- Opt-in per-key storage/object quotas and free-space reserve (non-standard)
 - Per-key bucket access control (enforced on List/Copy/Read/Write)
 - ListObjects result caching for large buckets (invalidated on writes)
 - CORS preflight with explicit allowed/exposed headers (works without .htaccess)
@@ -148,6 +149,10 @@ touches the real `config.ini`.
 | `MAX_KEYS` | Max objects returned per listing | `100000` |
 | `MAX_TIMESTAMP_SKEW` | Max auth timestamp skew (seconds) | `300` |
 | `MAX_UPLOAD_SIZE` | Single-request/part size limit (KB) | `8192` (8MB) |
+| `MAX_OBJECT_SIZE` | Whole-object limit, multipart included (KB; `0` = no limit) | `0` |
+| `STORAGE_QUOTA` | Default per-key storage quota (KB; `0` = no limit) | `0` |
+| `MAX_OBJECTS` | Default per-key object/inode cap (`0` = no limit) | `0` |
+| `MIN_FREE_SPACE` | Free disk space that must remain on `DATA_DIR` (KB; `0` = off) | `0` |
 | `MULTIPART_UPLOAD_TTL` | Multipart residual timeout (seconds) | `86400` |
 | `LIST_BUCKETS_CACHE_TIMEOUT` | ListObjects cache TTL (seconds) | `60` |
 | `TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers | `false` |
@@ -171,7 +176,73 @@ file_max_size=10240
 |-------|----------|-------------|
 | `secret_key` | Yes | The secret key for authentication |
 | `allowed_buckets` | No | Comma-separated list of buckets, or `*` for all (default: `*`) |
-| `file_max_size` | No | Max upload size in KB, unset means no limit |
+| `file_max_size` | No | Max **object** size in KB, unset means no limit |
+| `storage_quota` | No | Per-key total bytes in KB; overrides `STORAGE_QUOTA`; `0` = unlimited |
+| `max_objects` | No | Per-key object cap; overrides `MAX_OBJECTS`; `0` = unlimited |
+
+An omitted per-key limit inherits the global default; an explicit `0` means
+unlimited for that key.
+
+### Storage limits (non-standard extensions)
+
+These controls do **not** exist in AWS S3 or Cloudflare R2. S3/R2 have no
+per-bucket or per-key storage cap: capacity is controlled by billing/account
+limits, and disk/inode exhaustion is invisible to the client. Code or tooling
+that depends on `QuotaExceeded`, `InsufficientStorage`, `storage_quota` or
+`max_objects` will not behave the same against another S3 endpoint.
+
+```ini
+[general]
+# 1 GB of stored bytes (objects + in-flight multipart parts), 0 = unlimited
+STORAGE_QUOTA=1048576
+# 50k objects/inodes, 0 = unlimited
+MAX_OBJECTS=50000
+# Keep at least 1 GB free on the DATA_DIR filesystem, 0 = off
+MIN_FREE_SPACE=1048576
+# Whole-object cap (multipart included), 0 = unlimited
+MAX_OBJECT_SIZE=0
+
+[keys.tenant-a]
+secret_key=...
+allowed_buckets=tenant-a
+# Optional per-key overrides (KB / object count)
+storage_quota=524288
+max_objects=25000
+```
+
+How they are enforced:
+
+- **Per-key, not per-bucket.** A key's usage is the sum of the buckets listed
+  in `allowed_buckets` (`*` means every bucket). Keys that share a bucket share
+  the same usage; give each tenant its own buckets if you need isolation.
+- **In-flight multipart counts.** Uploaded parts consume quota and inode slots
+  until the upload is completed, aborted or expired by
+  `cleanup_multipart.php`.
+- **Quotas are soft under concurrency.** Each request is checked against the
+  current usage, but simultaneous requests can briefly overshoot by up to
+  `concurrency × MAX_UPLOAD_SIZE`.
+- **Counters live in `data/.usage.json`** and are updated atomically under a
+  lock. The file is rebuilt automatically when missing/corrupt; run
+  `php backend-s3/reconcile_usage.php` after a crash or restore to repair drift.
+- **`MAX_OBJECTS` is a logical inode cap**, not the filesystem's free-inode
+  count (PHP does not expose `statvfs`). Directories and temporary files also
+  use inodes, so leave headroom and monitor `df -i` externally.
+- **`MIN_FREE_SPACE`** checks the filesystem before and during writes. It is
+  disabled by default; 1 GB (`1048576`) is a sensible production value.
+
+Error responses:
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `QuotaExceeded` | 403 | Per-key byte or object quota exhausted |
+| `InsufficientStorage` | 507 | `MIN_FREE_SPACE` reserve would be crossed |
+
+> **Behavior change (multipart):** before these limits existed, `MAX_UPLOAD_SIZE`
+> was also applied to the assembled object, so multipart uploads could not
+> exceed it. Now `MAX_UPLOAD_SIZE` only bounds a single request/part; use
+> `MAX_OBJECT_SIZE` (or `file_max_size`) to cap the whole object. At the same
+> time, `file_max_size` is now checked against the **total** object at
+> `CompleteMultipartUpload`, not per part.
 
 ## Supported Operations
 
@@ -199,6 +270,14 @@ clean up abandoned multipart upload remnants:
 ```
 
 The script resolves the same `config.ini` and `S3_*` overrides as the gateway.
+
+If you enable quotas, also rebuild the usage counters after a crash, a restore
+or a manual change to `data/`:
+
+```bash
+php backend-s3/reconcile_usage.php           # rebuild and print totals
+php backend-s3/reconcile_usage.php --check   # print the stored counters only
+```
 
 ## Known Limitations
 

@@ -16,8 +16,11 @@ being modernized before the panel is scaffolded.
 
 - Authentication (password + 2FA), policies and audit log.
 - Bucket and object browser backed by the gateway S3 API (server-side calls).
-- Access key management (`allowed_buckets`, `file_max_size`) in `config.ini`.
-- Storage statistics and abandoned multipart cleanup via the scheduler.
+- Access key management (`allowed_buckets`, `file_max_size`, `storage_quota`,
+  `max_objects`) in `config.ini`.
+- Storage statistics from `data/.usage.json` (read-only: per-bucket bytes,
+  objects and in-flight multipart parts) and abandoned multipart cleanup via
+  the scheduler.
 - Presigned URL generation.
 
 ## Integration boundary (to be decided)

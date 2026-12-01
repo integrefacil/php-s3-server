@@ -34,6 +34,38 @@ emits CORS headers itself, so no nginx CORS configuration is needed. Make sure
 `client_max_body_size` is at least `MAX_UPLOAD_SIZE` (or the per-key
 `file_max_size`).
 
+## Capacity and quotas
+
+The gateway can enforce storage limits that S3/R2 do not provide (see the
+"Storage limits" section of the root README):
+
+- Set `MIN_FREE_SPACE` (KB) to keep a reserve on the `data/` filesystem. The
+  default is `0` (off); `1048576` (1 GB) is a safe production value.
+- Set `STORAGE_QUOTA` / `MAX_OBJECTS` globally, or `storage_quota` /
+  `max_objects` per access key. `0` means unlimited.
+- The counters live in `data/.usage.json`; the web server user must be able to
+  write it and `data/.usage.lock`.
+- `MAX_OBJECTS` is a logical object/inode cap. It does not know the filesystem's
+  free inode count, so monitor the volume externally:
+
+  ```bash
+  df -h /path/to/data
+  df -i /path/to/data
+  ```
+
+- Rebuild the counters after a crash or restore:
+
+  ```bash
+  php backend-s3/reconcile_usage.php
+  ```
+
+- Keep the multipart cleanup running; abandoned parts count against quota and
+  inodes until their TTL expires:
+
+  ```bash
+  0 3 * * * /usr/bin/php /path/to/php-s3-server/backend-s3/cleanup_multipart.php
+  ```
+
 ## Shared hosting without a configurable document root
 
 If the host only allows the repository root as the document root, copy
