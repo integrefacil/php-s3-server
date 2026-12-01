@@ -45,6 +45,8 @@ final class AdminRouter
         'app.css' => 'text/css; charset=utf-8',
         'basecoat.min.js' => 'text/javascript; charset=utf-8',
         'admin.js' => 'text/javascript; charset=utf-8',
+        'inter-latin-wght-normal.woff2' => 'font/woff2',
+        'favicon.svg' => 'image/svg+xml',
     ];
 
     public function __construct(private ?Request $request = null, private ?Response $response = null, private readonly ?\PDO $pdo = null, private readonly ?SessionStore $session = null, private ?View $view = null)
@@ -207,6 +209,7 @@ final class AdminRouter
             return false;
         }
 
+
         $name = $m[1];
         if (!isset(self::ASSETS[$name])) {
             return false;
@@ -307,7 +310,7 @@ final class AdminRouter
         $this->response()
             ->setStatusCode($status)
             ->setHeader('Content-Type', 'text/html; charset=utf-8')
-            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
             ->setHeader('Cache-Control', 'no-store')
             ->setBody($body)
             ->send();

@@ -2,7 +2,7 @@
 
 {% block title %}{{ bucket }}{% endblock %}
 {% block page_title %}{{ bucket }}{% endblock %}
-{% block page_subtitle %}{{ objects|length }} object(s) on this page{% endblock %}
+{% block page_actions %}<span class="text-sm text-muted-foreground">{{ objects|length }} object(s) on this page</span>{% endblock %}
 
 {% block content %}
     <div class="flex flex-wrap items-center justify-between gap-3">

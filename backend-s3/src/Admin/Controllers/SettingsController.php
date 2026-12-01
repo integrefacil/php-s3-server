@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace S3Gateway\Admin\Controllers;
 
 use S3Gateway\Admin\HttpError;
+use S3Gateway\Admin\Support\LogTail;
 use S3Gateway\Config;
 
 final class SettingsController extends Controller
@@ -52,6 +53,8 @@ final class SettingsController extends Controller
             'config_file' => $this->ctx->config->file(),
             'db_file' => Config::adminDatabaseFile(),
             'data_dir' => Config::dataDir(),
+            'log_file' => Config::logFile(),
+            'log' => LogTail::lines(Config::logFile(), 20),
         ]);
     }
 

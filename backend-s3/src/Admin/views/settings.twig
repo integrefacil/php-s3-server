@@ -124,4 +124,18 @@
             </section>
         </div>
     </div>
+
+    <div class="card">
+        <header>
+            <h2>Error log</h2>
+            <p class="text-xs"><code>{{ log_file }}</code></p>
+        </header>
+        <section>
+            {% if log is empty %}
+                <p class="text-muted-foreground text-sm">No log entries.</p>
+            {% else %}
+                <pre class="max-h-96 overflow-auto rounded-lg border p-3 text-xs">{{ log|join("\n") }}</pre>
+            {% endif %}
+        </section>
+    </div>
 {% endblock %}

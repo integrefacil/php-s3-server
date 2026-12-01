@@ -37,7 +37,7 @@ abstract class Controller
         $this->ctx->response
             ->setStatusCode($status)
             ->setHeader('Content-Type', 'text/html; charset=utf-8')
-            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
             ->setHeader('Cache-Control', 'no-store')
             ->setBody($body)
             ->send();

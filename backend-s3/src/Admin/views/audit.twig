@@ -2,7 +2,7 @@
 
 {% block title %}Audit{% endblock %}
 {% block page_title %}Audit log{% endblock %}
-{% block page_subtitle %}{{ total }} entr{{ total == 1 ? 'y' : 'ies' }}{% endblock %}
+{% block page_actions %}<span class="text-sm text-muted-foreground">{{ total }} entr{{ total == 1 ? 'y' : 'ies' }}</span>{% endblock %}
 
 {% block content %}
     <div class="card">

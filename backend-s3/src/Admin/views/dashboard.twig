@@ -3,6 +3,10 @@
 {% block title %}Dashboard{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
 
+{% block page_actions %}
+    <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/audit">Open audit</a>
+{% endblock %}
+
 {% block content %}
     {% for warning in warnings %}
         <div class="alert" data-variant="destructive" role="alert">
@@ -11,161 +15,187 @@
         </div>
     {% endfor %}
 
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div class="card" data-size="sm">
-            <header><h3>Stored bytes</h3></header>
-            <section><p class="text-2xl font-semibold">{{ totals.bytes|bytes }}</p></section>
-        </div>
-        <div class="card" data-size="sm">
-            <header><h3>Objects</h3></header>
-            <section><p class="text-2xl font-semibold">{{ totals.objects }}</p></section>
-        </div>
-        <div class="card" data-size="sm">
-            <header><h3>Multipart in flight</h3></header>
-            <section>
-                <p class="text-2xl font-semibold">{{ totals.pending_parts }}</p>
-                <p class="text-muted-foreground text-sm">{{ totals.pending_bytes|bytes }}</p>
-            </section>
-        </div>
-        <div class="card" data-size="sm">
-            <header><h3>Disk free</h3></header>
-            <section>
-                {% if disk.free is null %}
-                    <p class="text-muted-foreground text-sm">Unavailable</p>
-                {% else %}
-                    <p class="text-2xl font-semibold">{{ disk.free|bytes }}</p>
-                    {% if disk.total is not null %}
-                        <p class="text-muted-foreground text-sm">of {{ disk.total|bytes }}</p>
-                    {% endif %}
-                {% endif %}
-            </section>
-        </div>
-    </div>
-
-    <div class="grid gap-4 lg:grid-cols-2">
-        <div class="card">
+    <section class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div class="card bg-linear-to-t from-primary/5 to-card shadow-xs">
             <header>
-                <h2>Limits</h2>
-                <p>Global values from the gateway configuration.</p>
-            </header>
-            <section>
-                <div class="table-container">
-                    <table class="table">
-                        <tbody>
-                        <tr><td>Max request / part</td><td>{{ limits.max_upload == 0 ? 'unlimited' : limits.max_upload|bytes }}</td></tr>
-                        <tr><td>Max object size</td><td>{{ limits.max_object == 0 ? 'unlimited' : limits.max_object|bytes }}</td></tr>
-                        <tr><td>Default key quota</td><td>{{ limits.storage_quota == 0 ? 'unlimited' : limits.storage_quota|bytes }}</td></tr>
-                        <tr><td>Default object cap</td><td>{{ limits.max_objects == 0 ? 'unlimited' : limits.max_objects }}</td></tr>
-                        <tr><td>Minimum free space</td><td>{{ limits.min_free_space == 0 ? 'disabled' : limits.min_free_space|bytes }}</td></tr>
-                        </tbody>
-                    </table>
+                <p class="text-sm text-muted-foreground">Stored bytes</p>
+                <h2 class="text-2xl font-semibold tabular-nums">{{ totals.bytes|bytes }}</h2>
+                <div class="card-action">
+                    <span class="badge" data-variant="outline">
+                        <svg class="size-3.5" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg>
+                        {{ bucket_count }} bucket{{ bucket_count == 1 ? '' : 's' }}
+                    </span>
                 </div>
-            </section>
-            <footer>
-                <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/settings">Edit settings</a>
+            </header>
+            <footer class="flex-col items-start gap-1.5 text-sm">
+                <div class="line-clamp-1 flex gap-2 font-medium">
+                    Across all buckets
+                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></svg>
+                </div>
+                <div class="text-muted-foreground">{{ totals.objects }} objects stored</div>
             </footer>
         </div>
 
-        <div class="card">
+        <div class="card bg-linear-to-t from-primary/5 to-card shadow-xs">
             <header>
-                <h2>Panel uploads</h2>
-                <p>Uploads through this panel are attributed to a single access key.</p>
+                <p class="text-sm text-muted-foreground">Objects</p>
+                <h2 class="text-2xl font-semibold tabular-nums">{{ totals.objects }}</h2>
+                <div class="card-action">
+                    <span class="badge" data-variant="outline">
+                        <svg class="size-3.5" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="M3.3 7 12 12l8.7-5"/><path d="M12 22V12"/></svg>
+                        inodes
+                    </span>
+                </div>
             </header>
-            <section>
-                {% if upload is null %}
-                    <p class="text-muted-foreground text-sm">Disabled. Set <code>ADMIN_UPLOAD_KEY</code> in the settings to enable file uploads from the panel.</p>
-                {% else %}
-                    <div class="table-container">
-                        <table class="table">
-                            <tbody>
-                            <tr><td>Access key</td><td><code>{{ upload.key }}</code></td></tr>
-                            <tr><td>Status</td><td>{{ upload.known ? 'configured' : 'not found in config.ini' }}</td></tr>
-                            <tr><td>Quota</td><td>{{ upload.quota == 0 ? 'unlimited' : upload.quota|bytes }}</td></tr>
-                            <tr><td>Used</td><td>{{ upload.usage.bytes|bytes }} · {{ upload.usage.objects }} objects</td></tr>
-                            <tr><td>Object cap</td><td>{{ upload.max_objects == 0 ? 'unlimited' : upload.max_objects }}</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-                {% endif %}
-            </section>
+            <footer class="flex-col items-start gap-1.5 text-sm">
+                <div class="line-clamp-1 flex gap-2 font-medium">
+                    Filesystem objects
+                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></svg>
+                </div>
+                <div class="text-muted-foreground">Directories and temp files also use inodes</div>
+            </footer>
         </div>
-    </div>
+
+        <div class="card bg-linear-to-t from-primary/5 to-card shadow-xs">
+            <header>
+                <p class="text-sm text-muted-foreground">Multipart in flight</p>
+                <h2 class="text-2xl font-semibold tabular-nums">{{ totals.pending_parts }}</h2>
+                <div class="card-action">
+                    <span class="badge" data-variant="outline">{{ totals.pending_bytes|bytes }}</span>
+                </div>
+            </header>
+            <footer class="flex-col items-start gap-1.5 text-sm">
+                <div class="line-clamp-1 flex gap-2 font-medium">
+                    Unfinished uploads
+                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/></svg>
+                </div>
+                <div class="text-muted-foreground">Pending parts count against quotas</div>
+            </footer>
+        </div>
+
+        <div class="card bg-linear-to-t from-primary/5 to-card shadow-xs">
+            <header>
+                <p class="text-sm text-muted-foreground">Disk free</p>
+                <h2 class="text-2xl font-semibold tabular-nums">
+                    {{ disk.free is null ? 'n/a' : disk.free|bytes }}
+                </h2>
+                <div class="card-action">
+                    <span class="badge" data-variant="outline">
+                        {{ disk.percent is null ? 'unknown' : disk.percent ~ '% free' }}
+                    </span>
+                </div>
+            </header>
+            <footer class="flex-col items-start gap-1.5 text-sm">
+                <div class="line-clamp-1 flex gap-2 font-medium">
+                    {{ disk.total is null ? 'Total unavailable' : 'of ' ~ (disk.total|bytes) }}
+                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></svg>
+                </div>
+                <div class="text-muted-foreground">Reserve controlled by MIN_FREE_SPACE</div>
+            </footer>
+        </div>
+    </section>
 
     <div class="card">
         <header>
-            <h2>Buckets</h2>
-            <p>{{ buckets|length }} bucket(s).</p>
+            <h2>Storage by bucket</h2>
+            <p>{{ metric == 'objects' ? 'Objects and pending parts per bucket' : 'Stored bytes and pending part bytes per bucket' }}</p>
             <div class="card-action">
-                <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/buckets">Manage</a>
+                <div class="inline-flex items-center gap-1 rounded-lg border p-1">
+                    <a class="btn" data-size="xs"
+                       data-variant="{{ metric == 'bytes' ? 'secondary' : 'ghost' }}"
+                       href="{{ admin_path }}?metric=bytes&tab={{ audit_tab }}&q={{ audit_q|url_encode }}">Bytes</a>
+                    <a class="btn" data-size="xs"
+                       data-variant="{{ metric == 'objects' ? 'secondary' : 'ghost' }}"
+                       href="{{ admin_path }}?metric=objects&tab={{ audit_tab }}&q={{ audit_q|url_encode }}">Objects</a>
+                </div>
             </div>
         </header>
         <section>
-            {% if buckets is empty %}
-                <p class="text-muted-foreground text-sm">No buckets yet.</p>
+            {% if chart.empty %}
+                <div class="flex h-[240px] items-center justify-center rounded-lg border border-dashed">
+                    <p class="text-sm text-muted-foreground">Create a bucket and upload an object to see the distribution here.</p>
+                </div>
             {% else %}
-                <div class="table-container">
-                    <table class="table">
-                        <thead>
-                        <tr><th>Bucket</th><th>Objects</th><th>Bytes</th><th>Pending</th></tr>
-                        </thead>
-                        <tbody>
-                        {% for bucket in buckets %}
-                            <tr>
-                                <td><a href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">{{ bucket.name }}</a></td>
-                                <td>{{ bucket.objects }}</td>
-                                <td>{{ bucket.bytes|bytes }}</td>
-                                <td>{{ bucket.pending_parts }} ({{ bucket.pending_bytes|bytes }})</td>
-                            </tr>
-                        {% endfor %}
-                        </tbody>
-                    </table>
+                <svg class="h-[240px] w-full" viewBox="0 0 {{ chart.width }} {{ chart.height }}" preserveAspectRatio="none" role="img" aria-label="Storage by bucket">
+                    <defs>
+                        <linearGradient id="chart-primary" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stop-color="var(--primary)" stop-opacity="0.55"/>
+                            <stop offset="95%" stop-color="var(--primary)" stop-opacity="0.02"/>
+                        </linearGradient>
+                        <linearGradient id="chart-secondary" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stop-color="var(--primary)" stop-opacity="0.22"/>
+                            <stop offset="95%" stop-color="var(--primary)" stop-opacity="0.01"/>
+                        </linearGradient>
+                    </defs>
+                    {% for grid in chart.grid %}
+                        {% set y = 228 - (grid / 100) * 216 %}
+                        <line x1="0" x2="{{ chart.width }}" y1="{{ y }}" y2="{{ y }}" stroke="var(--border)" stroke-width="1" vector-effect="non-scaling-stroke"/>
+                    {% endfor %}
+                    <path d="{{ chart.secondary_area }}" fill="url(#chart-secondary)"/>
+                    <path d="{{ chart.secondary_line }}" fill="none" stroke="var(--primary)" stroke-opacity="0.35" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                    <path d="{{ chart.primary_area }}" fill="url(#chart-primary)"/>
+                    <path d="{{ chart.primary_line }}" fill="none" stroke="var(--primary)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+                </svg>
+                <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    {% for label in chart.labels %}
+                        <span class="min-w-0 truncate">{{ label }}</span>
+                    {% endfor %}
                 </div>
             {% endif %}
         </section>
     </div>
 
-    <div class="grid gap-4 lg:grid-cols-2">
-        <div class="card">
-            <header>
-                <h2>Recent activity</h2>
-                <div class="card-action">
-                    <a class="btn" data-variant="ghost" data-size="sm" href="{{ admin_path }}/audit">Open audit</a>
-                </div>
-            </header>
-            <section>
-                {% if audit is empty %}
-                    <p class="text-muted-foreground text-sm">No audit entries yet.</p>
-                {% else %}
-                    <div class="table-container">
-                        <table class="table">
-                            <tbody>
-                            {% for entry in audit %}
-                                <tr>
-                                    <td>{{ entry.at|datetime }}</td>
-                                    <td><code>{{ entry.action }}</code></td>
-                                    <td>{{ entry.target ?? '—' }}</td>
-                                    <td>{{ entry.actor ?? '—' }}</td>
-                                </tr>
-                            {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                {% endif %}
-            </section>
+    <div class="flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex items-center gap-1 rounded-lg border p-1">
+                {% for key, label in {'all': 'All', 'auth': 'Auth', 'storage': 'Storage', 'system': 'System'} %}
+                    <a class="btn" data-size="sm"
+                       data-variant="{{ audit_tab == key ? 'secondary' : 'ghost' }}"
+                       href="{{ admin_path }}?tab={{ key }}&metric={{ metric }}&q={{ audit_q|url_encode }}">{{ label }}</a>
+                {% endfor %}
+            </div>
+            <form method="get" action="{{ admin_path }}" class="flex items-center gap-2">
+                <input type="hidden" name="tab" value="{{ audit_tab }}">
+                <input type="hidden" name="metric" value="{{ metric }}">
+                <input class="input h-8 w-48" name="q" value="{{ audit_q }}" placeholder="Search activity...">
+                <button class="btn" data-variant="outline" data-size="sm">Search</button>
+            </form>
         </div>
 
-        <div class="card">
-            <header>
-                <h2>Error log</h2>
-                <p class="text-xs">{{ config_file }}</p>
-            </header>
-            <section>
-                {% if log is empty %}
-                    <p class="text-muted-foreground text-sm">No log entries.</p>
-                {% else %}
-                    <pre class="max-h-80 overflow-auto rounded-md border p-3 text-xs">{{ log|join("\n") }}</pre>
-                {% endif %}
-            </section>
+        <div class="overflow-hidden rounded-lg border">
+            <div class="table-container">
+                <table class="table">
+                    <thead class="bg-muted">
+                    <tr>
+                        <th>When</th>
+                        <th>Actor</th>
+                        <th>Action</th>
+                        <th>Target</th>
+                        <th>IP</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for entry in audit %}
+                        <tr>
+                            <td class="whitespace-nowrap">{{ entry.at|datetime }}</td>
+                            <td>{{ entry.actor ?? '—' }}</td>
+                            <td><span class="badge" data-variant="outline">{{ entry.action }}</span></td>
+                            <td class="max-w-[360px] truncate">{{ entry.target ?? '—' }}</td>
+                            <td>{{ entry.ip ?? '—' }}</td>
+                        </tr>
+                    {% else %}
+                        <tr>
+                            <td colspan="5" class="h-24 text-center text-muted-foreground">No results.</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+            <span>Showing {{ audit|length }} of {{ audit_total }} matching event(s)</span>
+            <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/audit">View all</a>
         </div>
     </div>
 {% endblock %}

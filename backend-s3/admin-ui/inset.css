@@ -1,0 +1,42 @@
+/*
+ * dashboard-01 shell: inset sidebar + rounded content panel.
+ * Basecoat's sidebar is fixed; the inset look is added at the project level
+ * because Basecoat does not expose shadcn's `variant="inset"`.
+ */
+
+:root {
+    --sidebar-width: 18rem;
+    --sidebar-mobile-width: 18rem;
+    --header-height: 3rem;
+}
+
+body {
+    background-color: var(--sidebar);
+    color: var(--foreground);
+}
+
+.sidebar > nav {
+    background-color: transparent;
+    border-right-width: 0;
+    padding: 0.5rem;
+}
+
+body main.app-inset {
+    margin: 0.5rem;
+    margin-left: calc(var(--sidebar-width) + 0.5rem);
+    min-height: calc(100dvh - 1rem);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px);
+    background-color: var(--background);
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+
+.sidebar[aria-hidden="true"] + main.app-inset {
+    margin-left: 0.5rem;
+}
+
+@media (max-width: 47.999rem) {
+    body main.app-inset {
+        margin-left: 0.5rem;
+    }
+}
