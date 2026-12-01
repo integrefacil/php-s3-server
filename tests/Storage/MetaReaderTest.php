@@ -72,17 +72,6 @@ class MetaReaderTest extends TestCase
         $this->assertEquals('', $this->metaReader->calculateEtag('/nonexistent/file.txt'));
     }
 
-    public function testGetFileSize(): void
-    {
-        $filePath = $this->bucketDir . '/test.txt';
-        $this->assertEquals(11, $this->metaReader->getFileSize($filePath));
-    }
-
-    public function testGetFileSizeNotFound(): void
-    {
-        $this->assertEquals(0, $this->metaReader->getFileSize('/nonexistent/file.txt'));
-    }
-
     public function testGetPartMeta(): void
     {
         // Use a valid 32-hex uploadId (matches production format).

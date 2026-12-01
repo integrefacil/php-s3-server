@@ -157,20 +157,4 @@ class PathResolverTest extends TestCase
         $uploadId = bin2hex(random_bytes(16));
         $this->pathResolver->multipartPath('..', $uploadId);
     }
-
-    public function testCanonicalizeKey(): void
-    {
-        // URL-encoded key → decoded canonical form
-        $this->assertEquals('my file', $this->pathResolver->canonicalizeKey('my%20file'));
-        // Plus sign stays literal (S3 semantics: only %2B decodes to '+').
-        $this->assertEquals('my+file', $this->pathResolver->canonicalizeKey('my+file'));
-        // Legitimate ".." in filename is preserved
-        $this->assertEquals('file..txt', $this->pathResolver->canonicalizeKey('file..txt'));
-    }
-
-    public function testCanonicalizeKeyRejectsTraversalSegments(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->pathResolver->canonicalizeKey('../etc');
-    }
 }

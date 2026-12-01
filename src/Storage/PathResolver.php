@@ -148,15 +148,6 @@ class PathResolver
         }
     }
 
-    /**
-     * 返回 key 的规范化形式（解码、去遍历段、去控制字符），用于 ETag 计算等需要
-     * 与磁盘实际 key 一致的场景。与 sanitizeKey 行为相同，暴露为公共 API。
-     */
-    public function canonicalizeKey(string $key): string
-    {
-        return $this->sanitizeKey($key);
-    }
-
     private function sanitizeKey(string $key): string
     {
         if (strlen($key) > 1024) {

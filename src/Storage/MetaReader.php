@@ -46,30 +46,6 @@ class MetaReader
         ];
     }
 
-    public function getFileSize(string $filePath): int
-    {
-        if (!file_exists($filePath)) {
-            return 0;
-        }
-
-        clearstatcache(true, $filePath);
-        $size = filesize($filePath);
-
-        return $size !== false ? $size : 0;
-    }
-
-    public function getFileMtime(string $filePath): int
-    {
-        if (!file_exists($filePath)) {
-            return 0;
-        }
-
-        clearstatcache(true, $filePath);
-        $mtime = filemtime($filePath);
-
-        return $mtime !== false ? $mtime : 0;
-    }
-
     /**
      * Content ETag (AWS semantics): MD5 hex digest of the file contents.
      * Computed from disk on demand so the filesystem remains the single

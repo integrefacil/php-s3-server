@@ -66,15 +66,6 @@ class LoggerTest extends TestCase
         $this->assertStringContainsString('boom', $content);
     }
 
-    public function testWarningWritesWarnLevel(): void
-    {
-        Logger::init($this->logFile);
-        Logger::warning('careful');
-        $content = $this->readLog();
-        $this->assertStringContainsString('[WARN]', $content);
-        $this->assertStringContainsString('careful', $content);
-    }
-
     public function testInfoWritesInfoLevel(): void
     {
         Logger::init($this->logFile);
@@ -142,23 +133,6 @@ class LoggerTest extends TestCase
         $content = $this->readLog();
         $this->assertStringContainsString('[PROJECT]', $content);
         $this->assertStringNotContainsString($projectFile, $content);
-    }
-
-    public function testRequestWithoutStatusCode(): void
-    {
-        Logger::init($this->logFile);
-        Logger::request('GET', '/bucket/key');
-        $content = $this->readLog();
-        $this->assertStringContainsString('GET /bucket/key', $content);
-        $this->assertStringNotContainsString('->', $content);
-    }
-
-    public function testRequestWithStatusCode(): void
-    {
-        Logger::init($this->logFile);
-        Logger::request('PUT', '/bucket/key', 200);
-        $content = $this->readLog();
-        $this->assertStringContainsString('PUT /bucket/key -> 200', $content);
     }
 
     public function testLogEntriesAreAppended(): void

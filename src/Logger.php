@@ -28,11 +28,6 @@ class Logger
         self::log($message, 'ERROR');
     }
 
-    public static function warning(string $message): void
-    {
-        self::log($message, 'WARN');
-    }
-
     public static function info(string $message): void
     {
         self::log($message, 'INFO');
@@ -56,15 +51,6 @@ class Logger
             $e->getTraceAsString()
         );
         self::error($message);
-    }
-
-    public static function request(string $method, string $uri, int $statusCode = 0): void
-    {
-        $message = sprintf("%s %s", $method, $uri);
-        if ($statusCode > 0) {
-            $message .= sprintf(" -> %d", $statusCode);
-        }
-        self::info($message);
     }
 
     private static function ensureWritable(): void
