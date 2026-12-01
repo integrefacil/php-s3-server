@@ -2,7 +2,16 @@
 
 ## 1. Core Objective
 
-Implement a lightweight, S3-compatible API gateway based on the local filesystem (PHP 8.1+). Focus on core S3 operations, using folders as buckets and files as objects, without introducing a database or independent metadata storage.
+Implement a lightweight, S3-compatible API gateway based on the local filesystem (PHP 8.5+). Focus on core S3 operations, using folders as buckets and files as objects, without introducing a database or independent metadata storage.
+
+### 1.1 Repository layout
+
+This repository contains two independently deployable backends:
+
+- `backend-s3/` — the data plane (this gateway).
+- `backend-panel/` — the control plane (Laravel 13 + Inertia + React + shadcn/ui; scaffolded in a later phase).
+
+Both target PHP 8.5. Runtime files stay outside the S3 webroot: `data/` defaults to the project root, while `config.ini`, `tmp/` and `error_log` default to the project parent. The `S3_PROJECT_ROOT`, `S3_CONFIG_FILE`, `S3_DATA_DIR`, `S3_TMP_DIR` and `S3_LOG_FILE` environment variables override these locations.
 
 ## 2. Design Principles
 
@@ -10,7 +19,7 @@ Implement a lightweight, S3-compatible API gateway based on the local filesystem
 - **Filesystem as source of truth**: All metadata (size / mtime / mime / etag) is read in real time from the filesystem, with no independent metadata storage.
 - **Error boundary convergence**: External responses return fixed S3 error codes and short messages; internal details are written only to logs.
 - **Backward compatibility**: Does not break the existing data directory structure or configuration file format.
-- **Modern PHP**: Uses PHP 8.1+, typed properties, readonly-style immutable requests/responses.
+- **Modern PHP**: Uses PHP 8.5+, `declare(strict_types=1)`, typed constants, readonly dependencies, `#[\SensitiveParameter]`, `json_validate()`, `array_any()` and selective `#[\NoDiscard]`. PHPStan and Rector run in CI.
 
 ## 3. Architecture Overview
 
@@ -210,12 +219,13 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 
 ## 11. Dependencies and Runtime Environment
 
-- PHP >= 8.1
+- PHP >= 8.5 (pinned to `~8.5.0`; `config.platform.php` = `8.5.99`)
 - `spatie/array-to-xml` ^3.4 -- XML response generation
-- `symfony/filesystem` ^6.4 -- Path normalization (`Path` utility)
-- Dev dependency: `phpunit/phpunit` ^11.0
-- Entry point: `index.php`, recommended behind PHP-FPM / Apache + mod_php; if behind a reverse proxy, enable `TRUST_PROXY_HEADERS` as needed.
-- Maintenance script: `cleanup_multipart.php` (project root), recommended to run periodically via crontab to clean up expired multipart upload residuals.
+- `symfony/filesystem` ^7.4 (LTS) -- Path normalization (`Path` utility)
+- Dev dependencies: `phpunit/phpunit` ^13, `phpstan/phpstan` ^2, `rector/rector` ^2
+- Entry point: `backend-s3/index.php`, recommended behind PHP-FPM / Apache + mod_php; if behind a reverse proxy, enable `TRUST_PROXY_HEADERS` as needed.
+- Maintenance script: `backend-s3/cleanup_multipart.php`, recommended to run periodically via crontab to clean up expired multipart upload residuals.
+- CI: PHP 8.5 (required) plus an experimental PHP 8.6 job. PHP 8.6 is not enabled in production until Laravel 13 publishes support for it.
 
 ## 12. Out of Scope
 

@@ -1,5 +1,9 @@
 # Design Document
 
+> **Historical document.** This v1 design is superseded by
+> [`design-v2.en.md`](./design-v2.en.md) (English) and
+> [`design-v2.md`](./design-v2.md) (Chinese). It is kept for reference only.
+
 ## Core Objective
 
 Implement a pure local filesystem-based S3-compatible API gateway using PHP. Focus on core S3 operations.

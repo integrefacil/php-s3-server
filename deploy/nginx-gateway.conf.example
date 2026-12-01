@@ -1,0 +1,27 @@
+# nginx server block for the S3 gateway.
+# Replace paths, hostname, TLS settings and the PHP-FPM socket.
+
+server {
+    listen 443 ssl;
+    server_name s3.example.com;
+
+    root /path/to/php-s3-server/backend-s3;
+    index index.php;
+
+    # Keep this at least as large as MAX_UPLOAD_SIZE / per-key file_max_size.
+    client_max_body_size 8m;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_AUTHORIZATION $http_authorization;
+        fastcgi_pass unix:/run/php/php8.5-fpm.sock;
+    }
+
+    # Runtime files (data/, config.ini, tmp/, error_log) must stay outside
+    # this document root. See ../README.md and ./README.md.
+}

@@ -19,6 +19,29 @@ A lightweight S3-compatible object storage server implemented in PHP, using loca
 - Per-key bucket access control (enforced on List/Copy/Read/Write)
 - ListObjects result caching for large buckets (invalidated on writes)
 - CORS preflight with explicit allowed/exposed headers (works without .htaccess)
+- PHP 8.5 baseline (typed constants, `#[\SensitiveParameter]`, `json_validate`,
+  `array_any`, `#[\NoDiscard]`)
+
+## Repository Layout
+
+This repository is a two-backend monorepo:
+
+```
+backend-s3/      S3 data plane (this gateway, PHP 8.5)
+backend-panel/   Administrative control plane (Laravel 13 + Inertia + React + shadcn/ui)
+data/            Default object storage (outside backend-s3/, gitignored)
+config.ini       Runtime configuration (outside the webroot, gitignored)
+tmp/             Listing cache (outside the webroot, gitignored)
+```
+
+Both backends are pinned to **PHP 8.5**. PHP 8.6 is stable but Laravel 13
+officially supports PHP 8.3–8.5, so the shared runtime stays on 8.5 until
+Laravel publishes 8.6 support.
+
+The data plane and the control plane are separate deployables. The panel talks
+to the gateway through the S3 API (server-side calls); object metadata remains
+filesystem-only and is never stored in the panel database. See
+[`backend-panel/README.md`](./backend-panel/README.md).
 
 ## Design Document
 
@@ -28,11 +51,17 @@ See [design-v2.en.md](./design-v2.en.md) for the full design specification.
 
 1. **Upload to your web server**
 
-Upload all files to your website root directory.
+PHP **8.5+** is required. Upload the contents of `backend-s3/` as the S3
+webroot (or use the standalone release archive, which already contains the
+gateway at its root). Do not expose `data/`, `config.ini`, `tmp/` or the
+repository root through the web server.
 
 2. **Configure**
 
-Create `../config.ini` (parent directory of the project, set permission `600`). If a legacy `.config.ini` exists in the project root, it is automatically migrated on first run:
+Create `../config.ini` (parent directory of the project root; in this monorepo
+that is the parent of the repository, set permission `600`). If a legacy
+`.config.ini` exists in the project root, it is automatically migrated on first
+run:
 ```ini
 [general]
 DATA_DIR=../data
@@ -74,15 +103,47 @@ s3.upload_file('local.txt', 'bucket', 'remote.txt')
 s3.download_file('bucket', 'remote.txt', 'local.txt')
 ```
 
+## Deployment Topologies
+
+Recommended: two virtual hosts with separate document roots.
+
+```
+s3.example.com     -> docroot: backend-s3/
+admin.example.com  -> docroot: backend-panel/public/
+```
+
+Never point a document root at the repository root: `data/`, `config.ini`,
+`tmp/` and `error_log` must stay outside both webroots. If your host does not
+allow changing the document root, publish the contents of `backend-s3/` as the
+S3 webroot instead (the standalone release archive already has this layout).
+Ready-to-adapt Apache, nginx and shared-hosting examples are in
+[`deploy/`](./deploy/README.md).
+
 ## Configuration
 
-The configuration is stored in `../config.ini` (INI format), located in the parent directory of the project to avoid web exposure. Set file permission `600`.
+The configuration is stored in `../config.ini` (INI format), located in the
+parent directory of the project root to avoid web exposure. Set file permission
+`600`.
+
+Runtime locations can be overridden without editing the project:
+
+| Environment variable | Overrides |
+|---|---|
+| `S3_PROJECT_ROOT` | Project root used for relative paths |
+| `S3_CONFIG_FILE` | Absolute path to `config.ini` |
+| `S3_DATA_DIR` | Object storage directory |
+| `S3_TMP_DIR` | Listing cache directory |
+| `S3_LOG_FILE` | Error log file |
+
+The `S3_*` variables take precedence over the equivalent INI keys. This is
+useful for shared hosting, containers and the E2E test suite, which never
+touches the real `config.ini`.
 
 **General (`[general]`)**
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DATA_DIR` | Data storage directory | `../data` |
+| `DATA_DIR` | Data storage directory | `<project-root>/data` (`../data` in the example) |
 | `APP_DEBUG` | Application debug mode | `false` |
 | `MAX_KEYS` | Max objects returned per listing | `100000` |
 | `MAX_TIMESTAMP_SKEW` | Max auth timestamp skew (seconds) | `300` |
@@ -124,15 +185,20 @@ when the client sends it.
 
 ## Storage
 
-Objects are stored at: `../data/{bucket}/{key}`
+Objects are stored at: `{DATA_DIR}/{bucket}/{key}`. The default is
+`<project-root>/data`; production deployments usually set `DATA_DIR=../data`
+(outside the webroot).
 
 ## Maintenance
 
-Run `php cleanup_multipart.php` periodically (e.g. via crontab) to clean up abandoned multipart upload remnants:
+Run `php backend-s3/cleanup_multipart.php` periodically (e.g. via crontab) to
+clean up abandoned multipart upload remnants:
 
 ```
-0 3 * * * /usr/bin/php /path/to/simple-php-s3-server/cleanup_multipart.php
+0 3 * * * /usr/bin/php /path/to/simple-php-s3-server/backend-s3/cleanup_multipart.php
 ```
+
+The script resolves the same `config.ini` and `S3_*` overrides as the gateway.
 
 ## Known Limitations
 
@@ -178,6 +244,30 @@ Authorization: AWS4-HMAC-SHA256 Credential=key/date/\n /s3/aws4_request, ...
 This causes Apache to fail parsing the request. LiteSpeed handles this correctly. Nginx has not been tested.
 
 Please use AWS CLI, boto3, or other standard S3 clients instead.
+
+### PHP 8.6 is not enabled yet
+
+Both backends target PHP 8.5. PHP 8.6 (released on 2026-11-19) is stable, but
+Laravel 13 officially supports PHP 8.3–8.5 only. The CI matrix runs an
+experimental PHP 8.6 job to catch deprecations; the production pin moves to 8.6
+only when Laravel publishes support for it.
+
+## Development
+
+Requirements: PHP 8.5, Composer 2, and Python 3 with `boto3` for the E2E suite.
+
+```bash
+cd backend-s3
+composer install
+composer test        # PHPUnit 13
+composer analyse     # PHPStan (level 5)
+composer rector      # Rector dry-run (PHP 8.5 set)
+composer check       # test + analyse + rector
+composer test:e2e    # boto3 E2E against the PHP built-in server
+```
+
+`composer.json` pins `"php": "~8.5.0"` and `config.platform.php` to `8.5.99`,
+so dependency resolution matches the shared runtime.
 
 ## License
 

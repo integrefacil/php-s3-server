@@ -2,7 +2,16 @@
 
 ## 1. 核心目标
 
-基于本地文件系统实现一个轻量、S3 兼容的 API 网关（PHP 8.1+）。聚焦核心 S3 操作，使用文件夹模拟 Bucket、文件模拟 Object，不引入数据库与独立元数据存储。
+基于本地文件系统实现一个轻量、S3 兼容的 API 网关（PHP 8.5+）。聚焦核心 S3 操作，使用文件夹模拟 Bucket、文件模拟 Object，不引入数据库与独立元数据存储。
+
+### 1.1 仓库结构
+
+本仓库包含两个可独立部署的后端：
+
+- `backend-s3/` —— 数据平面（本网关）。
+- `backend-panel/` —— 控制平面（Laravel 13 + Inertia + React + shadcn/ui，后续阶段搭建）。
+
+两者都固定使用 PHP 8.5。运行时文件位于 S3 Web 根目录之外：`data/` 默认在项目根目录，`config.ini`、`tmp/`、`error_log` 默认在项目上级目录。可通过 `S3_PROJECT_ROOT`、`S3_CONFIG_FILE`、`S3_DATA_DIR`、`S3_TMP_DIR`、`S3_LOG_FILE` 环境变量覆盖这些位置。
 
 ## 2. 设计原则
 
@@ -10,7 +19,7 @@
 - **文件系统即真源**：所有元数据（size / mtime / mime / etag）从文件系统实时读取，无独立元数据存储。
 - **错误边界收敛**：对外响应固定 S3 错误码与简短消息，内部细节仅写入日志。
 - **保持兼容**：不破坏现有数据目录结构与配置文件格式。
-- **现代 PHP**：使用 PHP 8.1+，类型化属性、只读风格的不可变请求/响应。
+- **现代 PHP**：使用 PHP 8.5+，`declare(strict_types=1)`、类型化常量、只读依赖、`#[\SensitiveParameter]`、`json_validate()`、`array_any()` 以及按需使用的 `#[\NoDiscard]`。CI 中运行 PHPStan 与 Rector。
 
 ## 3. 架构总览
 
@@ -204,12 +213,13 @@ HTTP 请求
 
 ## 11. 依赖与运行环境
 
-- PHP ≥ 8.1
+- PHP ≥ 8.5（固定 `~8.5.0`；`config.platform.php` = `8.5.99`）
 - `spatie/array-to-xml` ^3.4 —— XML 响应生成
-- `symfony/filesystem` ^6.4 —— 路径规范化（`Path` 工具类）
-- 开发依赖：`phpunit/phpunit` ^11.0
-- 入口：`index.php`，建议置于 PHP-FPM / Apache + mod_php 之后；如置于反向代理后，按需开启 `TRUST_PROXY_HEADERS`。
-- 维护脚本：`cleanup_multipart.php`（项目根），建议通过 crontab 定期执行，清理超时的分片上传残留。
+- `symfony/filesystem` ^7.4（LTS）—— 路径规范化（`Path` 工具类）
+- 开发依赖：`phpunit/phpunit` ^13、`phpstan/phpstan` ^2、`rector/rector` ^2
+- 入口：`backend-s3/index.php`，建议置于 PHP-FPM / Apache + mod_php 之后；如置于反向代理后，按需开启 `TRUST_PROXY_HEADERS`。
+- 维护脚本：`backend-s3/cleanup_multipart.php`，建议通过 crontab 定期执行，清理超时的分片上传残留。
+- CI：PHP 8.5（必需）+ 实验性的 PHP 8.6 job。在 Laravel 13 官方宣布支持 8.6 之前，生产环境不启用 8.6。
 
 ## 12. 明确不做（Out of Scope）
 

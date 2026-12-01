@@ -38,8 +38,19 @@ must justify the violation explicitly in its Constitution Check section.
    safe defaults.
 
 7. **Modern PHP.**
-   PHP 8.1+, typed properties, strict comparisons, `hash_equals` for
-   secret comparison, atomic writes (temp file + rename).
+   PHP 8.5+, `declare(strict_types=1)`, typed properties and class
+   constants, readonly dependencies, strict comparisons, `hash_equals` for
+   secret comparison, `#[\SensitiveParameter]` on secret-bearing parameters,
+   atomic writes (temp file + rename). Static analysis (PHPStan) and Rector
+   run in CI; PHP 8.6 is adopted only after Laravel publishes support for it.
+
+8. **Separated data and control planes.**
+   `backend-s3/` is the S3 data plane; `backend-panel/` is the administrative
+   control plane. The panel never writes object files directly: object and
+   bucket operations go through the S3 API. The panel may read/write
+   `config.ini` atomically and perform read-only scans for statistics. Object
+   metadata remains filesystem-only; the panel database stores only panel
+   concerns (users, audit log, settings).
 
 ## Governance
 

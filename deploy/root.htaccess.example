@@ -1,0 +1,23 @@
+# Fallback for hosts that cannot point the document root at backend-s3/.
+# Copy this file to the repository root as .htaccess.
+#
+# Prefer a dedicated vhost (see ./README.md); this mode exposes more files if
+# a rewrite rule is ever bypassed.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Forward the Authorization header to PHP (required for SigV4).
+    RewriteCond %{HTTP:Authorization} .+
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Never serve runtime or control-plane files.
+    RewriteRule ^backend-panel/ - [F,L]
+    RewriteRule ^data/ - [F,L]
+    RewriteRule ^tmp/ - [F,L]
+    RewriteRule ^config\.ini$ - [F,L]
+    RewriteRule ^error_log$ - [F,L]
+
+    # Front controller.
+    RewriteRule ^(.*)$ backend-s3/index.php [L,QSA]
+</IfModule>

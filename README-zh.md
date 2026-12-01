@@ -19,6 +19,27 @@
 - 按密钥限制存储桶访问（List/Copy/Read/Write 全覆盖）
 - ListObjects 结果缓存（写入后自动失效），优化大桶性能
 - CORS 预检，显式声明允许/暴露的 header（不依赖 .htaccess）
+- PHP 8.5 基线（类型化常量、`#[\SensitiveParameter]`、`json_validate`、
+  `array_any`、`#[\NoDiscard]`）
+
+## 仓库结构
+
+本仓库是包含两个后端的 monorepo：
+
+```
+backend-s3/      S3 数据平面（本网关，PHP 8.5）
+backend-panel/   管理控制平面（Laravel 13 + Inertia + React + shadcn/ui）
+data/            默认对象存储目录（位于 backend-s3/ 之外，已 gitignore）
+config.ini       运行时配置（位于 Web 根目录之外，已 gitignore）
+tmp/             列表缓存目录（位于 Web 根目录之外，已 gitignore）
+```
+
+两个后端都固定使用 **PHP 8.5**。PHP 8.6 已发布，但 Laravel 13 官方仅支持
+PHP 8.3–8.5，因此在 Laravel 宣布支持 8.6 之前，共享运行时保持 8.5。
+
+数据平面和控制平面是独立部署单元。面板通过 S3 API（服务端调用）访问网关；
+对象元数据仍以文件系统为唯一来源，不写入面板数据库。详见
+[`backend-panel/README.md`](./backend-panel/README.md)。
 
 ## 设计文档
 
@@ -29,11 +50,14 @@
 
 1. **上传到网站**
 
-将所有文件上传到网站根目录。
+需要 PHP **8.5+**。将 `backend-s3/` 的内容作为 S3 站点根目录上传（或使用
+独立发布包，包内已把网关放在根目录）。不要把 `data/`、`config.ini`、`tmp/`
+或仓库根目录暴露到 Web 服务器。
 
 2. **配置**
 
-创建 `../config.ini`（项目上级目录，权限设为 `600`）。若项目根存在旧版 `.config.ini`，首次运行时自动迁移：
+创建 `../config.ini`（项目根目录的上级目录；在 monorepo 中即仓库的上级目录，
+权限设为 `600`）。若项目根存在旧版 `.config.ini`，首次运行时自动迁移：
 ```ini
 [general]
 DATA_DIR=../data
@@ -75,15 +99,43 @@ s3.upload_file('local.txt', 'bucket', 'remote.txt')
 s3.download_file('bucket', 'remote.txt', 'local.txt')
 ```
 
+## 部署拓扑
+
+推荐使用两个虚拟主机，分别指向独立的文档根目录：
+
+```
+s3.example.com     -> 文档根: backend-s3/
+admin.example.com  -> 文档根: backend-panel/public/
+```
+
+不要把仓库根目录设为文档根：`data/`、`config.ini`、`tmp/`、`error_log`
+必须位于两个 Web 根目录之外。如果主机不允许修改文档根，可将 `backend-s3/`
+的内容作为 S3 站点根目录发布（独立发布包已是这种结构）。可直接参考
+[`deploy/`](./deploy/README.md) 中的 Apache、nginx 和共享主机示例。
+
 ## 配置
 
-配置存储在 `../config.ini`（INI 格式，位于项目上级目录，避免 Web 暴露），文件权限设为 `600`。
+配置存储在 `../config.ini`（INI 格式，位于项目根目录的上级目录，避免 Web
+暴露），文件权限设为 `600`。
+
+运行时路径可以通过环境变量覆盖，无需修改项目：
+
+| 环境变量 | 覆盖内容 |
+|---|---|
+| `S3_PROJECT_ROOT` | 相对路径使用的项目根目录 |
+| `S3_CONFIG_FILE` | `config.ini` 的绝对路径 |
+| `S3_DATA_DIR` | 对象存储目录 |
+| `S3_TMP_DIR` | 列表缓存目录 |
+| `S3_LOG_FILE` | 错误日志文件 |
+
+`S3_*` 变量优先于同名 INI 配置。共享主机、容器和 E2E 测试套件可使用这些变量；
+E2E 测试不会触碰真实的 `config.ini`。
 
 **通用配置（`[general]`）**
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `DATA_DIR` | 数据存储目录 | `../data` |
+| `DATA_DIR` | 数据存储目录 | `<项目根>/data`（示例中为 `../data`） |
 | `APP_DEBUG` | 应用调试模式 | `false` |
 | `MAX_KEYS` | 单次列举最大返回对象数 | `100000` |
 | `MAX_TIMESTAMP_SKEW` | 认证时间偏移最大秒数 | `300` |
@@ -124,15 +176,19 @@ file_max_size=10240
 
 ## 存储
 
-对象存储在：`../data/{bucket}/{key}`
+对象存储在：`{DATA_DIR}/{bucket}/{key}`。默认是 `<项目根>/data`；生产环境通常
+配置 `DATA_DIR=../data`（位于 Web 根目录之外）。
 
 ## 维护
 
-定期运行 `php cleanup_multipart.php`（如通过 crontab）清理放弃的分片上传残留：
+定期运行 `php backend-s3/cleanup_multipart.php`（如通过 crontab）清理放弃的
+分片上传残留：
 
 ```
-0 3 * * * /usr/bin/php /path/to/simple-php-s3-server/cleanup_multipart.php
+0 3 * * * /usr/bin/php /path/to/simple-php-s3-server/backend-s3/cleanup_multipart.php
 ```
+
+该脚本与网关使用相同的 `config.ini` 和 `S3_*` 覆盖规则。
 
 ## 已知限制
 
@@ -161,6 +217,29 @@ Authorization: AWS4-HMAC-SHA256 Credential=key/date/\n /s3/aws4_request, ...
 这会导致 Apache 无法正常解析请求。LiteSpeed 可以正常处理。Nginx 未测试。
 
 请使用 AWS CLI、boto3 或其他标准 S3 客户端。
+
+### 暂未启用 PHP 8.6
+
+两个后端都固定使用 PHP 8.5。PHP 8.6（2026-11-19 发布）已稳定，但 Laravel 13
+官方仅支持 PHP 8.3–8.5。CI 中有一个实验性的 PHP 8.6 job 用于捕获弃用警告；
+只有在 Laravel 宣布支持 8.6 后，生产版本才会切换。
+
+## 开发
+
+要求：PHP 8.5、Composer 2，以及带 `boto3` 的 Python 3（用于 E2E）。
+
+```bash
+cd backend-s3
+composer install
+composer test        # PHPUnit 13
+composer analyse     # PHPStan（level 5）
+composer rector      # Rector dry-run（PHP 8.5 set）
+composer check       # test + analyse + rector
+composer test:e2e    # 基于 boto3 的 E2E（PHP 内置服务器）
+```
+
+`composer.json` 固定 `"php": "~8.5.0"`，并将 `config.platform.php` 设为
+`8.5.99`，确保依赖解析与共享运行时一致。
 
 ## 许可证
 

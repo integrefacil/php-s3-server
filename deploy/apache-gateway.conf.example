@@ -1,0 +1,15 @@
+# Apache vhost for the S3 gateway.
+# Replace paths, hostname and TLS settings for your environment.
+
+<VirtualHost *:443>
+    ServerName s3.example.com
+    DocumentRoot /path/to/php-s3-server/backend-s3
+
+    <Directory /path/to/php-s3-server/backend-s3>
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # Runtime files (data/, config.ini, tmp/, error_log) must stay outside
+    # this document root. See ../README.md and ./README.md.
+</VirtualHost>
