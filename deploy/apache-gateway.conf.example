@@ -1,5 +1,9 @@
-# Apache vhost for the S3 gateway.
-# Replace paths, hostname and TLS settings for your environment.
+# Apache virtual hosts for the S3 gateway and the admin panel.
+# Replace paths, hostnames and TLS settings for your environment.
+#
+# Both hostnames share the same document root. ADMIN_HOST=admin.example.com
+# makes the panel answer only on that host, keeping the panel origin separate
+# from the objects served by the bucket API.
 
 <VirtualHost *:443>
     ServerName s3.example.com
@@ -10,6 +14,16 @@
         Require all granted
     </Directory>
 
-    # Runtime files (data/, config.ini, tmp/, error_log) must stay outside
-    # this document root. See ../README.md and ./README.md.
+    # Runtime files (data/, config.ini, admin.sqlite, tmp/, error_log) must
+    # stay outside this document root. See ../README.md and ./README.md.
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName admin.example.com
+    DocumentRoot /path/to/php-s3-server/backend-s3
+
+    <Directory /path/to/php-s3-server/backend-s3>
+        AllowOverride All
+        Require all granted
+    </Directory>
 </VirtualHost>

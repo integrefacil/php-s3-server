@@ -25,24 +25,24 @@ A lightweight S3-compatible object storage server implemented in PHP, using loca
 
 ## Repository Layout
 
-This repository is a two-backend monorepo:
-
 ```
-backend-s3/      S3 data plane (this gateway, PHP 8.5)
-backend-panel/   Administrative control plane (Laravel 13 + Inertia + React + shadcn/ui)
-data/            Default object storage (outside backend-s3/, gitignored)
-config.ini       Runtime configuration (outside the webroot, gitignored)
-tmp/             Listing cache (outside the webroot, gitignored)
+backend-s3/          S3 data plane and admin panel (PHP 8.5)
+  src/               gateway (SigV4, storage, quotas)
+  src/Admin/         control plane (Twig + Basecoat Luma + SQLite)
+  assets/admin/      compiled panel CSS/JS (committed; no Node at runtime)
+  admin-ui/          Tailwind/Basecoat build sources (dev only)
+  admin.php          panel CLI: migrations, users, TOTP, audit purge
+data/                Default object storage (outside backend-s3/, gitignored)
+config.ini           Runtime configuration (outside the webroot, gitignored)
+admin.sqlite         Panel state (outside the webroot, gitignored)
 ```
 
-Both backends are pinned to **PHP 8.5**. PHP 8.6 is stable but Laravel 13
-officially supports PHP 8.3–8.5, so the shared runtime stays on 8.5 until
-Laravel publishes 8.6 support.
-
-The data plane and the control plane are separate deployables. The panel talks
-to the gateway through the S3 API (server-side calls); object metadata remains
-filesystem-only and is never stored in the panel database. See
-[`backend-panel/README.md`](./backend-panel/README.md).
+Everything runs on **PHP 8.5**. The panel is a module of the gateway, not a
+second framework: it shares the runtime and calls `FileStorage`, `UsageStore`
+and `Config` in process. Only admin state (users, sessions, audit, login
+attempts, settings history) lives in SQLite; objects and usage counters remain
+filesystem-only, so the S3 data plane still works with the panel disabled or
+without `pdo_sqlite`.
 
 ## Design Document
 
@@ -106,19 +106,24 @@ s3.download_file('bucket', 'remote.txt', 'local.txt')
 
 ## Deployment Topologies
 
-Recommended: two virtual hosts with separate document roots.
+Recommended: the same code and document root, but two hostnames.
 
 ```
 s3.example.com     -> docroot: backend-s3/
-admin.example.com  -> docroot: backend-panel/public/
+admin.example.com  -> docroot: backend-s3/   + ADMIN_HOST=admin.example.com
 ```
 
+The panel lives at `/admin` on both. Pinning `ADMIN_HOST` in production is what
+isolates the panel origin from objects served by the bucket API (a stored HTML
+object must never run on the admin origin). During development, leave
+`ADMIN_HOST` empty to accept any host.
+
 Never point a document root at the repository root: `data/`, `config.ini`,
-`tmp/` and `error_log` must stay outside both webroots. If your host does not
-allow changing the document root, publish the contents of `backend-s3/` as the
-S3 webroot instead (the standalone release archive already has this layout).
-Ready-to-adapt Apache, nginx and shared-hosting examples are in
-[`deploy/`](./deploy/README.md).
+`admin.sqlite`, `tmp/` and `error_log` must stay outside the webroot. If your
+host does not allow changing the document root, publish the contents of
+`backend-s3/` as the S3 webroot instead (the standalone release archive already
+has this layout). Ready-to-adapt Apache, nginx and shared-hosting examples are
+in [`deploy/`](./deploy/README.md).
 
 ## Configuration
 
@@ -135,6 +140,7 @@ Runtime locations can be overridden without editing the project:
 | `S3_DATA_DIR` | Object storage directory |
 | `S3_TMP_DIR` | Listing cache directory |
 | `S3_LOG_FILE` | Error log file |
+| `S3_ADMIN_DB` | Admin panel SQLite file |
 
 The `S3_*` variables take precedence over the equivalent INI keys. This is
 useful for shared hosting, containers and the E2E test suite, which never
@@ -158,6 +164,12 @@ touches the real `config.ini`.
 | `TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers | `false` |
 | `LOG_FILE` | Error log file (default: project parent dir) | `../error_log` |
 | `TMP_DIR` | Listing cache dir (default: project parent dir) | `../tmp` |
+| `ADMIN_ENABLED` | Serve the `/admin` panel | `false` |
+| `ADMIN_PATH` | Panel URL prefix (reserved; shadows a bucket of the same name) | `/admin` |
+| `ADMIN_HOST` | Host allowed to serve the panel; empty = any host | empty |
+| `ADMIN_UPLOAD_KEY` | Access key that owns panel uploads; empty = uploads disabled | empty |
+| `S3_PUBLIC_HOST` | Public S3 host used in presigned links when the panel runs on another host | empty |
+| `ADMIN_DB` | SQLite file for panel state (default: runtime root) | `../admin.sqlite` |
 
 Do not put `DATA_DIR` in the same directory as the gateway files. It is recommended to put it in a parent directory to avoid exposing the storage directory. The log and cache directories also default to the parent directory for the same reason.
 
@@ -182,6 +194,58 @@ file_max_size=10240
 
 An omitted per-key limit inherits the global default; an explicit `0` means
 unlimited for that key.
+
+### Admin panel
+
+The panel is an optional module of the gateway. It is disabled by default and
+does not change S3 behaviour when `ADMIN_ENABLED=false` (a bucket literally
+named `admin` keeps working).
+
+Requirements and setup:
+
+1. PHP `pdo_sqlite` (the gateway itself does not need it).
+2. Enable it and choose who owns panel uploads:
+   ```ini
+   [general]
+   ADMIN_ENABLED="true"
+   ADMIN_PATH=/admin
+   ADMIN_HOST=             # empty in dev; set admin.example.com in production
+   ADMIN_UPLOAD_KEY=tenant-a
+   ```
+3. Create the first user (there is no remote bootstrap screen on purpose):
+   ```bash
+   php backend-s3/admin.php migrate
+   php backend-s3/admin.php user:create admin
+   ```
+4. Build the assets once (they are committed too):
+   ```bash
+   cd backend-s3
+   npm ci && npm run build:admin
+   ```
+
+Features: dashboard (bytes, objects, disk, limits, error log), bucket
+create/delete, object browse/download/delete, upload attributed to
+`ADMIN_UPLOAD_KEY` (respecting that key's quota, `file_max_size`,
+`MAX_OBJECT_SIZE` and `MIN_FREE_SPACE`), access-key CRUD and rotation, global
+settings, multipart cleanup, usage reconciliation, audit log and optional TOTP.
+
+Security notes:
+
+- Credentials are Argon2id hashes. Sessions live in SQLite, are revocable by
+  disabling the user or resetting the password, and use a `__Host-` cookie over
+  HTTPS.
+- Every mutation is POST + CSRF, rate limited, and written to the audit table.
+- Panel downloads are always `Content-Disposition: attachment` with
+  `application/octet-stream`, so a stored HTML object cannot execute on the
+  panel origin.
+- `config.ini` writes are atomic (temp + rename), validated, locked with
+  `flock`, backed up to `config.ini.bak-*` and mode `0600`. Comments in the INI
+  are regenerated on save.
+- Set `ADMIN_HOST` in production. Without it the panel shares the gateway
+  origin, and an object uploaded by any client could run JavaScript in the same
+  origin as the panel.
+- The panel also exposes a 2FA CLI: `totp:enable`, `totp:confirm`,
+  `totp:disable`. `audit:purge` enforces retention.
 
 ### Storage limits (non-standard extensions)
 
@@ -270,6 +334,7 @@ clean up abandoned multipart upload remnants:
 ```
 
 The script resolves the same `config.ini` and `S3_*` overrides as the gateway.
+The panel exposes the same operation under Settings → Run cleanup.
 
 If you enable quotas, also rebuild the usage counters after a crash, a restore
 or a manual change to `data/`:
@@ -324,25 +389,30 @@ This causes Apache to fail parsing the request. LiteSpeed handles this correctly
 
 Please use AWS CLI, boto3, or other standard S3 clients instead.
 
-### PHP 8.6 is not enabled yet
+### PHP 8.6 is experimental
 
-Both backends target PHP 8.5. PHP 8.6 (released on 2026-11-19) is stable, but
-Laravel 13 officially supports PHP 8.3–8.5 only. The CI matrix runs an
-experimental PHP 8.6 job to catch deprecations; the production pin moves to 8.6
-only when Laravel publishes support for it.
+Production targets PHP 8.5. PHP 8.6 (released on 2026-11-19) is stable and the
+PHPUnit/PHPStan/Rector suite runs on it through an experimental CI job, but the
+composer platform pin stays on `8.5.99` until the next planned runtime bump.
+There is no framework with its own PHP support matrix in the runtime path, so
+the 8.6 upgrade is only a matter of scheduling.
 
 ## Development
 
-Requirements: PHP 8.5, Composer 2, and Python 3 with `boto3` for the E2E suite.
+Requirements: PHP 8.5, Composer 2, Node 22 (only to rebuild panel assets), and
+Python 3 with `boto3` for the S3 E2E suite.
 
 ```bash
 cd backend-s3
 composer install
-composer test        # PHPUnit 13
-composer analyse     # PHPStan (level 5)
-composer rector      # Rector dry-run (PHP 8.5 set)
-composer check       # test + analyse + rector
-composer test:e2e    # boto3 E2E against the PHP built-in server
+composer test             # PHPUnit 13 (gateway + admin)
+composer analyse          # PHPStan (level 5)
+composer rector           # Rector dry-run (PHP 8.5 set)
+composer check            # test + analyse + rector
+composer test:e2e         # boto3 E2E against the PHP built-in server
+composer test:e2e:admin   # HTTP E2E for the admin panel
+npm ci && npm run build:admin   # rebuild assets/admin/*
+php admin.php user:create admin # provision a panel user
 ```
 
 `composer.json` pins `"php": "~8.5.0"` and `config.platform.php` to `8.5.99`,

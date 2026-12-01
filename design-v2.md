@@ -9,7 +9,7 @@
 本仓库包含两个可独立部署的后端：
 
 - `backend-s3/` —— 数据平面（本网关）。
-- `backend-panel/` —— 控制平面（Laravel 13 + Inertia + React + shadcn/ui，后续阶段搭建）。
+- `backend-s3/src/Admin/` —— 可选的网关内管理面板；`admin-ui/` 为构建源，`assets/admin/` 为已提交的编译产物。面板与网关共享 PHP 8.5 运行时，直接调用 `FileStorage`、`UsageStore` 和 `Config`；只有管理状态（用户、会话、审计、登录尝试、配置历史）存放在 SQLite，对象和用量计数仍以文件系统为唯一来源。
 
 两者都固定使用 PHP 8.5。运行时文件位于 S3 Web 根目录之外：`data/` 默认在项目根目录，`config.ini`、`tmp/`、`error_log` 默认在项目上级目录。可通过 `S3_PROJECT_ROOT`、`S3_CONFIG_FILE`、`S3_DATA_DIR`、`S3_TMP_DIR`、`S3_LOG_FILE` 环境变量覆盖这些位置。
 
@@ -244,7 +244,7 @@ AWS S3 和 Cloudflare R2 没有按密钥的存储或 inode 配额；容量属于
 - 开发依赖：`phpunit/phpunit` ^13、`phpstan/phpstan` ^2、`rector/rector` ^2
 - 入口：`backend-s3/index.php`，建议置于 PHP-FPM / Apache + mod_php 之后；如置于反向代理后，按需开启 `TRUST_PROXY_HEADERS`。
 - 维护脚本：`backend-s3/cleanup_multipart.php`，建议通过 crontab 定期执行，清理超时的分片上传残留。
-- CI：PHP 8.5（必需）+ 实验性的 PHP 8.6 job。在 Laravel 13 官方宣布支持 8.6 之前，生产环境不启用 8.6。
+- CI：PHP 8.5（必需）+ 实验性的 PHP 8.6 job。运行时没有自带 PHP 支持矩阵的框架，升级 8.6 只是排期问题。
 
 ## 12. 明确不做（Out of Scope）
 

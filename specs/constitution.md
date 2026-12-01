@@ -44,15 +44,18 @@ must justify the violation explicitly in its Constitution Check section.
    constants, readonly dependencies, strict comparisons, `hash_equals` for
    secret comparison, `#[\SensitiveParameter]` on secret-bearing parameters,
    atomic writes (temp file + rename). Static analysis (PHPStan) and Rector
-   run in CI; PHP 8.6 is adopted only after Laravel publishes support for it.
+   run in CI; there is no framework support matrix, so PHP 8.6 can be adopted
+   as a scheduling decision once the experimental job stays green.
 
-8. **Separated data and control planes.**
-   `backend-s3/` is the S3 data plane; `backend-panel/` is the administrative
-   control plane. The panel never writes object files directly: object and
-   bucket operations go through the S3 API. The panel may read/write
-   `config.ini` atomically and perform read-only scans for statistics. Object
-   metadata remains filesystem-only; the panel database stores only panel
-   concerns (users, audit log, settings).
+8. **Admin panel is a module of the data plane, not a second framework.**
+   The panel lives in `backend-s3/src/Admin/` and runs on the same PHP
+   process, calling `FileStorage`, `UsageStore` and `Config` directly instead
+   of re-implementing storage rules or adding a framework/database to the S3
+   path. Admin-only state (users, sessions, audit, login attempts, settings
+   history) lives in SQLite; objects and usage counters remain
+   filesystem-only. The gateway must keep working with the panel disabled and
+   without `pdo_sqlite`. Panel mutations are POST + CSRF, audited, and
+   `config.ini` writes are atomic and validated.
 
 9. **Non-standard extensions are opt-in and documented.**
    Features that AWS S3 and Cloudflare R2 do not provide (per-key storage and

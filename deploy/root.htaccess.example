@@ -12,12 +12,14 @@
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
     # Never serve runtime or control-plane files.
-    RewriteRule ^backend-panel/ - [F,L]
     RewriteRule ^data/ - [F,L]
     RewriteRule ^tmp/ - [F,L]
     RewriteRule ^config\.ini$ - [F,L]
+    RewriteRule ^config\.ini\.bak- - [F,L]
+    RewriteRule ^config\.ini\.lock$ - [F,L]
+    RewriteRule ^admin\.sqlite - [F,L]
     RewriteRule ^error_log$ - [F,L]
 
-    # Front controller.
+    # Front controller (the panel is served at /admin by index.php).
     RewriteRule ^(.*)$ backend-s3/index.php [L,QSA]
 </IfModule>

@@ -101,7 +101,7 @@ Both are documented as non-standard.
   - default: rebuild counters from the filesystem and print totals;
   - `--check`: print the stored counters without rebuilding.
 - `deploy/README.md`: reserve, `df -h`/`df -i`, cleanup and reconcile cron.
-- `backend-panel/README.md`: stats come from `data/.usage.json`.
+- `README.md` (Admin panel section): stats come from `data/.usage.json`.
 
 ## 9. Docs
 

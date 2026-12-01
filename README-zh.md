@@ -25,22 +25,23 @@
 
 ## 仓库结构
 
-本仓库是包含两个后端的 monorepo：
-
 ```
-backend-s3/      S3 数据平面（本网关，PHP 8.5）
-backend-panel/   管理控制平面（Laravel 13 + Inertia + React + shadcn/ui）
-data/            默认对象存储目录（位于 backend-s3/ 之外，已 gitignore）
-config.ini       运行时配置（位于 Web 根目录之外，已 gitignore）
-tmp/             列表缓存目录（位于 Web 根目录之外，已 gitignore）
+backend-s3/          S3 数据平面和管理面板（PHP 8.5）
+  src/               网关（SigV4、存储、配额）
+  src/Admin/         控制平面（Twig + Basecoat Luma + SQLite）
+  assets/admin/      编译后的面板 CSS/JS（已提交，运行时不需要 Node）
+  admin-ui/          Tailwind/Basecoat 构建源（仅开发用）
+  admin.php          面板 CLI：迁移、用户、TOTP、审计清理
+data/                默认对象存储目录（位于 backend-s3/ 之外，已 gitignore）
+config.ini           运行时配置（位于 Web 根目录之外，已 gitignore）
+admin.sqlite         面板状态（位于 Web 根目录之外，已 gitignore）
 ```
 
-两个后端都固定使用 **PHP 8.5**。PHP 8.6 已发布，但 Laravel 13 官方仅支持
-PHP 8.3–8.5，因此在 Laravel 宣布支持 8.6 之前，共享运行时保持 8.5。
-
-数据平面和控制平面是独立部署单元。面板通过 S3 API（服务端调用）访问网关；
-对象元数据仍以文件系统为唯一来源，不写入面板数据库。详见
-[`backend-panel/README.md`](./backend-panel/README.md)。
+所有代码运行在 **PHP 8.5**。面板是网关的一个模块，不是第二个框架：它与网关
+共享运行时，并直接调用 `FileStorage`、`UsageStore` 和 `Config`。只有管理状态
+（用户、会话、审计、登录尝试、配置变更历史）存放在 SQLite；对象和用量计数仍
+以文件系统为唯一来源，因此面板关闭或缺少 `pdo_sqlite` 时，S3 数据平面仍可
+正常工作。
 
 ## 设计文档
 
@@ -102,17 +103,21 @@ s3.download_file('bucket', 'remote.txt', 'local.txt')
 
 ## 部署拓扑
 
-推荐使用两个虚拟主机，分别指向独立的文档根目录：
+推荐使用同一份代码和同一个文档根目录，但配置两个主机名：
 
 ```
 s3.example.com     -> 文档根: backend-s3/
-admin.example.com  -> 文档根: backend-panel/public/
+admin.example.com  -> 文档根: backend-s3/   + ADMIN_HOST=admin.example.com
 ```
 
-不要把仓库根目录设为文档根：`data/`、`config.ini`、`tmp/`、`error_log`
-必须位于两个 Web 根目录之外。如果主机不允许修改文档根，可将 `backend-s3/`
-的内容作为 S3 站点根目录发布（独立发布包已是这种结构）。可直接参考
-[`deploy/`](./deploy/README.md) 中的 Apache、nginx 和共享主机示例。
+面板路径为 `/admin`。生产环境必须设置 `ADMIN_HOST`，这样才能把面板来源与
+对象下载来源隔离（客户端上传的 HTML 对象不能在面板来源执行脚本）。开发环境
+可留空以接受任意主机。
+
+不要把仓库根目录设为文档根：`data/`、`config.ini`、`admin.sqlite`、`tmp/`、
+`error_log` 必须位于 Web 根目录之外。如果主机不允许修改文档根，可将
+`backend-s3/` 的内容作为 S3 站点根目录发布（独立发布包已是这种结构）。可
+直接参考 [`deploy/`](./deploy/README.md) 中的 Apache、nginx 和共享主机示例。
 
 ## 配置
 
@@ -128,6 +133,7 @@ admin.example.com  -> 文档根: backend-panel/public/
 | `S3_DATA_DIR` | 对象存储目录 |
 | `S3_TMP_DIR` | 列表缓存目录 |
 | `S3_LOG_FILE` | 错误日志文件 |
+| `S3_ADMIN_DB` | 面板 SQLite 数据库文件 |
 
 `S3_*` 变量优先于同名 INI 配置。共享主机、容器和 E2E 测试套件可使用这些变量；
 E2E 测试不会触碰真实的 `config.ini`。
@@ -149,6 +155,12 @@ E2E 测试不会触碰真实的 `config.ini`。
 | `LIST_BUCKETS_CACHE_TIMEOUT` | ListObjects 结果缓存有效期（秒） | `60` |
 | `TRUST_PROXY_HEADERS` | 是否信任 X-Forwarded-* 头（反向代理后开启） | `false` |
 | `LOG_FILE` | 错误日志文件（默认在项目上级目录） | `../error_log` |
+| `ADMIN_ENABLED` | 是否启用 `/admin` 面板 | `false` |
+| `ADMIN_PATH` | 面板 URL 前缀（保留；会遮蔽同名 bucket） | `/admin` |
+| `ADMIN_HOST` | 允许访问面板的主机名；留空表示任意主机 | 空 |
+| `ADMIN_UPLOAD_KEY` | 面板上传使用的访问密钥；留空表示禁用上传 | 空 |
+| `S3_PUBLIC_HOST` | 面板与 S3 不同主机时，预签名链接使用的公开主机名 | 空 |
+| `ADMIN_DB` | 面板状态 SQLite 文件（默认在运行时根目录） | `../admin.sqlite` |
 | `TMP_DIR` | 列表缓存目录（默认在项目上级目录） | `../tmp` |
 
 **注意**：`DATA_DIR` 目录**不能**与网关文件在同一目录下。建议将其放在父目录下，避免暴露存储目录。
@@ -173,6 +185,52 @@ file_max_size=10240
 | `max_objects` | 否 | 该密钥的对象上限，覆盖 `MAX_OBJECTS`；`0` = 不限制 |
 
 省略某个密钥的限制时继承全局默认值；显式写 `0` 表示该密钥不限制。
+
+### 管理面板
+
+面板是网关的可选模块，默认关闭；`ADMIN_ENABLED=false` 时不会改变任何 S3
+行为（名为 `admin` 的 bucket 仍可正常使用）。
+
+要求与初始化：
+
+1. PHP `pdo_sqlite`（网关本身不需要）。
+2. 启用并指定面板上传使用的密钥：
+   ```ini
+   [general]
+   ADMIN_ENABLED="true"
+   ADMIN_PATH=/admin
+   ADMIN_HOST=             # 开发环境留空；生产设为 admin.example.com
+   ADMIN_UPLOAD_KEY=tenant-a
+   ```
+3. 创建第一个用户（故意不提供远程初始化页面）：
+   ```bash
+   php backend-s3/admin.php migrate
+   php backend-s3/admin.php user:create admin
+   ```
+4. 构建一次前端资源（仓库中已提交构建结果）：
+   ```bash
+   cd backend-s3
+   npm ci && npm run build:admin
+   ```
+
+功能：仪表盘（字节、对象数、磁盘、限制、错误日志）、bucket 创建/删除、对象
+浏览/下载/删除、按 `ADMIN_UPLOAD_KEY` 计量并遵守该密钥配额（`file_max_size`、
+`MAX_OBJECT_SIZE`、`MIN_FREE_SPACE`）的上传、访问密钥增删改与轮换、全局配置、
+multipart 清理、用量重建、审计日志和可选 TOTP。
+
+安全要点：
+
+- 密码使用 Argon2id；会话存放在 SQLite，可撤销（`user:disable` + 退出登录），
+  HTTPS 下使用 `__Host-` Cookie。
+- 所有写操作均为 POST + CSRF、带限流并写入审计表。
+- 面板下载始终使用 `Content-Disposition: attachment` 和
+  `application/octet-stream`，确保存储的 HTML 对象不会在面板来源执行。
+- `config.ini` 写入是原子操作（临时文件 + rename），带校验、`flock`、
+  `config.ini.bak-*` 备份和 `0600` 权限；保存时 INI 注释会重新生成。
+- 生产环境务必设置 `ADMIN_HOST`。留空时面板与网关同源，任何客户端上传的
+  HTML 对象都可能在该来源执行脚本。
+- 2FA 通过 CLI 管理：`totp:enable`、`totp:confirm`、`totp:disable`；
+  `audit:purge` 用于执行审计保留策略。
 
 ### 存储限制（非 S3 标准扩展）
 
@@ -289,24 +347,29 @@ Authorization: AWS4-HMAC-SHA256 Credential=key/date/\n /s3/aws4_request, ...
 
 请使用 AWS CLI、boto3 或其他标准 S3 客户端。
 
-### 暂未启用 PHP 8.6
+### PHP 8.6 仍为实验性
 
-两个后端都固定使用 PHP 8.5。PHP 8.6（2026-11-19 发布）已稳定，但 Laravel 13
-官方仅支持 PHP 8.3–8.5。CI 中有一个实验性的 PHP 8.6 job 用于捕获弃用警告；
-只有在 Laravel 宣布支持 8.6 后，生产版本才会切换。
+生产目标为 PHP 8.5。PHP 8.6（2026-11-19 发布）已稳定，PHPUnit/PHPStan/Rector
+套件通过实验性 CI job 在 8.6 上运行，但 composer 平台固定为 `8.5.99`，等到
+下一次计划内的运行时升级再切换。运行时路径中没有自带 PHP 支持矩阵的框架，
+因此升级 8.6 只是排期问题。
 
 ## 开发
 
-要求：PHP 8.5、Composer 2，以及带 `boto3` 的 Python 3（用于 E2E）。
+要求：PHP 8.5、Composer 2、Node 22（仅用于重建面板资源），以及带 `boto3`
+的 Python 3（用于 S3 E2E）。
 
 ```bash
 cd backend-s3
 composer install
-composer test        # PHPUnit 13
-composer analyse     # PHPStan（level 5）
-composer rector      # Rector dry-run（PHP 8.5 set）
-composer check       # test + analyse + rector
-composer test:e2e    # 基于 boto3 的 E2E（PHP 内置服务器）
+composer test             # PHPUnit 13（网关 + 面板）
+composer analyse          # PHPStan（level 5）
+composer rector           # Rector dry-run（PHP 8.5 set）
+composer check            # test + analyse + rector
+composer test:e2e         # 基于 boto3 的 E2E（PHP 内置服务器）
+composer test:e2e:admin   # 面板 HTTP E2E
+npm ci && npm run build:admin   # 重建 assets/admin/*
+php admin.php user:create admin # 创建面板用户
 ```
 
 `composer.json` 固定 `"php": "~8.5.0"`，并将 `config.platform.php` 设为

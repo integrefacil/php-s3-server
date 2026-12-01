@@ -13,7 +13,8 @@
 
 ## PHP version and tooling
 
-- [ ] T9 Pin `backend-panel` to a full Laravel 13 app (next phase).
+- [ ] ~~T9 Pin `backend-panel` to a full Laravel 13 app~~ Cancelled: superseded by
+  `005-admin-panel` (the panel is an in-process module of `backend-s3/`).
 - [x] T10 Pin `backend-s3` to `~8.5.0` and `config.platform.php` 8.5.99.
 - [x] T11 Upgrade Symfony Filesystem to ^7.4.
 - [x] T12 Upgrade PHPUnit to ^13.

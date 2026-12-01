@@ -1,7 +1,13 @@
 # Feature Spec: Monorepo Split and PHP 8.5 Modernization
 
+> **Superseded (panel decision):** `specs/005-admin-panel` replaced the Laravel
+> `backend-panel/` with an in-process admin module under `backend-s3/src/Admin/`.
+> The monorepo marker changed from a sibling `backend-panel/` directory to the
+> committed `.s3-monorepo` file, and `backend-s3/` remains the single
+> deployable.
+
 - **Slug:** `003-monorepo-php85`
-- **Status:** Implemented (backend-s3 phase)
+- **Status:** Implemented (backend-s3 phase); panel layout superseded by 005
 - **Scope:** repository layout, shared PHP version, backend-s3 language and
   tooling modernization, docs and CI.
 

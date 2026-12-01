@@ -6,12 +6,13 @@ Implement a lightweight, S3-compatible API gateway based on the local filesystem
 
 ### 1.1 Repository layout
 
-This repository contains two independently deployable backends:
+- `backend-s3/` — data plane (the gateway) plus the optional admin panel under `src/Admin/`.
+- `admin-ui/` and `assets/admin/` — panel build sources and committed compiled assets.
+- `admin.php` — panel CLI (migrations, users, TOTP, audit purge).
 
-- `backend-s3/` — the data plane (this gateway).
-- `backend-panel/` — the control plane (Laravel 13 + Inertia + React + shadcn/ui; scaffolded in a later phase).
+The panel is a module, not a second framework: it runs on the same PHP 8.5 process and calls `FileStorage`, `UsageStore` and `Config` directly. Its own state (users, sessions, audit, login attempts, settings history) lives in SQLite; objects and usage counters stay filesystem-only, so the S3 data plane works with the panel disabled or without `pdo_sqlite`.
 
-Both target PHP 8.5. Runtime files stay outside the S3 webroot: `data/` defaults to the project root, while `config.ini`, `tmp/` and `error_log` default to the project parent. The `S3_PROJECT_ROOT`, `S3_CONFIG_FILE`, `S3_DATA_DIR`, `S3_TMP_DIR` and `S3_LOG_FILE` environment variables override these locations.
+Runtime files stay outside the S3 webroot: `data/` defaults to the project root, while `config.ini`, `admin.sqlite`, `tmp/` and `error_log` default to the project parent. The `S3_PROJECT_ROOT`, `S3_CONFIG_FILE`, `S3_DATA_DIR`, `S3_TMP_DIR`, `S3_LOG_FILE` and `S3_ADMIN_DB` environment variables override these locations.
 
 ## 2. Design Principles
 
@@ -261,7 +262,7 @@ The configuration file is located at `../config.ini` (parent directory of the pr
 - Dev dependencies: `phpunit/phpunit` ^13, `phpstan/phpstan` ^2, `rector/rector` ^2
 - Entry point: `backend-s3/index.php`, recommended behind PHP-FPM / Apache + mod_php; if behind a reverse proxy, enable `TRUST_PROXY_HEADERS` as needed.
 - Maintenance script: `backend-s3/cleanup_multipart.php`, recommended to run periodically via crontab to clean up expired multipart upload residuals.
-- CI: PHP 8.5 (required) plus an experimental PHP 8.6 job. PHP 8.6 is not enabled in production until Laravel 13 publishes support for it.
+- CI: PHP 8.5 (required) plus an experimental PHP 8.6 job. There is no framework support matrix, so promoting 8.6 is only a scheduling decision.
 
 ## 12. Out of Scope
 

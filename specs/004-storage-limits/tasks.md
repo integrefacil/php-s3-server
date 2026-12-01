@@ -44,7 +44,7 @@
 - [x] T20 Update `README-zh.md`.
 - [x] T21 Update `design-v2.en.md` and `design-v2.md`.
 - [x] T22 Update `deploy/README.md` (reserve, `df -i`, cleanup, reconcile).
-- [x] T23 Update `backend-panel/README.md` (usage source and new key fields).
+- [x] T23 Update the admin-panel documentation (usage source and new key fields).
 - [x] T24 Add this spec.
 
 ## Tests
