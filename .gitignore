@@ -1,8 +1,32 @@
-vendor/
-.phpunit.result.cache
-config.ini
-.config.ini
-tmp/
-error_log
+# Composer
+/vendor/
+/backend-s3/vendor/
+/backend-panel/vendor/
+composer.phar
+
+# PHPUnit
+/backend-s3/.phpunit.result.cache
+/.phpunit.result.cache
+
+# Runtime data (never commit objects, config or secrets)
+/config.ini
+/.config.ini
+/backend-s3/.config.ini
+/data/
+/tmp/
+/error_log
+/backend-s3/data/
+
+# Panel runtime
+/backend-panel/.env
+/backend-panel/.env.*
+!/backend-panel/.env.example
+/backend-panel/storage/*.key
+/backend-panel/storage/logs/*
+/backend-panel/node_modules/
+/backend-panel/public/build/
+/backend-panel/public/hot
+
+# Python tooling
 __pycache__/
 *.pyc

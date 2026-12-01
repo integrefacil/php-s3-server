@@ -6,8 +6,20 @@ on:
   pull_request:
 
 jobs:
-  tests:
+  backend-s3:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.5'
+            experimental: false
+          - php: '8.6'
+            experimental: true
+    continue-on-error: ${{ matrix.experimental }}
+    defaults:
+      run:
+        working-directory: backend-s3
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -15,18 +27,66 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: ${{ matrix.php }}
           coverage: none
-          extensions: mbstring, xml, fileinfo
+          extensions: mbstring, xml, fileinfo, ctype, iconv, tokenizer, dom, simplexml
 
       - name: Validate composer files
         run: composer validate --strict
 
       - name: Install dependencies
+        if: matrix.php == '8.5'
         run: composer install --prefer-dist --no-interaction
+
+      - name: Install dependencies (PHP 8.6 experimental)
+        if: matrix.php == '8.6'
+        # Production is pinned to ~8.5.0; this job exists only to catch PHP 8.6
+        # deprecations and is allowed to fail.
+        run: composer install --prefer-dist --no-interaction --ignore-platform-req=php
 
       - name: Security audit
         run: composer audit --no-interaction
 
+      - name: Lint PHP
+        run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
       - name: Run tests
         run: vendor/bin/phpunit --no-coverage
+
+      - name: Static analysis
+        run: vendor/bin/phpstan analyse --no-progress
+
+      - name: Rector dry-run
+        run: vendor/bin/rector process --dry-run --no-progress-bar
+
+      - name: Setup Python
+        if: matrix.php == '8.5'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install boto3
+        if: matrix.php == '8.5'
+        run: python3 -m pip install boto3
+
+      - name: Run E2E
+        if: matrix.php == '8.5'
+        run: python3 tests/e2e/full_test.py
+
+  backend-panel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-panel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - name: Validate composer files
+        run: composer validate --strict
