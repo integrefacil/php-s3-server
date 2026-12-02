@@ -1,0 +1,22 @@
+{#
+    Basecoat Alert Dialog for destructive or explicit confirmations.
+
+    It intentionally has no close button and does not close on Escape or
+    backdrop clicks: the user must choose Cancel or the action.
+#}
+<dialog id="{{ id }}" class="alert-dialog"{% if size|default('') %} data-size="{{ size }}"{% endif %}
+        aria-labelledby="{{ id }}-title" aria-describedby="{{ id }}-description"
+        {% if auto|default(false) %}data-dialog-auto open{% endif %}>
+    <div>
+        <header>
+            {% block figure %}{% endblock %}
+            <h2 id="{{ id }}-title">{{ title }}</h2>
+            <p id="{{ id }}-description">{{ description }}</p>
+        </header>
+        {% block body %}{% endblock %}
+        <footer>
+            <button type="button" class="btn" data-variant="outline" data-dialog-close>{% block cancel %}Cancel{% endblock %}</button>
+            {% block actions %}{% endblock %}
+        </footer>
+    </div>
+</dialog>

@@ -2,6 +2,7 @@
 
 {% block title %}Settings{% endblock %}
 {% block page_title %}Settings{% endblock %}
+{% block page_description %}Global limits and panel configuration. Changes apply on the next request.{% endblock %}
 
 {% block content %}
     <div class="card">
@@ -15,9 +16,9 @@
                     <tbody>
                     <tr><td>Panel enabled</td><td>{{ admin_enabled ? 'yes' : 'no' }}</td></tr>
                     <tr><td>Panel path</td><td><code>{{ admin_path }}</code></td></tr>
-                    <tr><td>Config file</td><td><code>{{ config_file }}</code></td></tr>
-                    <tr><td>Admin database</td><td><code>{{ db_file }}</code></td></tr>
-                    <tr><td>Data directory</td><td><code>{{ data_dir }}</code></td></tr>
+                    <tr><td>Config file</td><td class="whitespace-normal"><code class="break-all">{{ config_file }}</code></td></tr>
+                    <tr><td>Admin database</td><td class="whitespace-normal"><code class="break-all">{{ db_file }}</code></td></tr>
+                    <tr><td>Data directory</td><td class="whitespace-normal"><code class="break-all">{{ data_dir }}</code></td></tr>
                     </tbody>
                 </table>
             </div>
@@ -26,6 +27,7 @@
 
     <form method="post" action="{{ admin_path }}/settings" class="space-y-6">
         {% include 'partials/csrf.twig' %}
+        {% include 'partials/form_alert.twig' %}
 
         <div class="card">
             <header>
@@ -33,33 +35,88 @@
                 <p>Sizes are in KiB. Zero means unlimited for the size fields.</p>
             </header>
             <section class="grid gap-4 md:grid-cols-2">
-                <div role="group" class="field">
+                {% set err = form_errors.MAX_UPLOAD_SIZE ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="MAX_UPLOAD_SIZE">Max request / part (KiB)</label>
-                    <input id="MAX_UPLOAD_SIZE" name="MAX_UPLOAD_SIZE" value="{{ general.MAX_UPLOAD_SIZE|default('8192') }}" inputmode="numeric">
+                    <input class="input" id="MAX_UPLOAD_SIZE" name="MAX_UPLOAD_SIZE"
+                           value="{{ form_old.MAX_UPLOAD_SIZE ?? general.MAX_UPLOAD_SIZE ?? '8192' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="MAX_UPLOAD_SIZE-error"{% endif %}>
+                    {% if err %}<p id="MAX_UPLOAD_SIZE-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.MAX_OBJECT_SIZE ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="MAX_OBJECT_SIZE">Max object size (KiB)</label>
-                    <input id="MAX_OBJECT_SIZE" name="MAX_OBJECT_SIZE" value="{{ general.MAX_OBJECT_SIZE|default('0') }}" inputmode="numeric">
+                    <input class="input" id="MAX_OBJECT_SIZE" name="MAX_OBJECT_SIZE"
+                           value="{{ form_old.MAX_OBJECT_SIZE ?? general.MAX_OBJECT_SIZE ?? '0' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="MAX_OBJECT_SIZE-error"{% endif %}>
+                    {% if err %}<p id="MAX_OBJECT_SIZE-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.STORAGE_QUOTA ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="STORAGE_QUOTA">Default key quota (KiB)</label>
-                    <input id="STORAGE_QUOTA" name="STORAGE_QUOTA" value="{{ general.STORAGE_QUOTA|default('0') }}" inputmode="numeric">
+                    <input class="input" id="STORAGE_QUOTA" name="STORAGE_QUOTA"
+                           value="{{ form_old.STORAGE_QUOTA ?? general.STORAGE_QUOTA ?? '0' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="STORAGE_QUOTA-error"{% endif %}>
+                    {% if err %}<p id="STORAGE_QUOTA-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.MAX_OBJECTS ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="MAX_OBJECTS">Default object cap</label>
-                    <input id="MAX_OBJECTS" name="MAX_OBJECTS" value="{{ general.MAX_OBJECTS|default('0') }}" inputmode="numeric">
+                    <input class="input" id="MAX_OBJECTS" name="MAX_OBJECTS"
+                           value="{{ form_old.MAX_OBJECTS ?? general.MAX_OBJECTS ?? '0' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="MAX_OBJECTS-error"{% endif %}>
+                    {% if err %}<p id="MAX_OBJECTS-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.MIN_FREE_SPACE ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="MIN_FREE_SPACE">Minimum free disk (KiB)</label>
-                    <input id="MIN_FREE_SPACE" name="MIN_FREE_SPACE" value="{{ general.MIN_FREE_SPACE|default('0') }}" inputmode="numeric">
+                    <input class="input" id="MIN_FREE_SPACE" name="MIN_FREE_SPACE"
+                           value="{{ form_old.MIN_FREE_SPACE ?? general.MIN_FREE_SPACE ?? '0' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="MIN_FREE_SPACE-error"{% endif %}>
+                    {% if err %}<p id="MIN_FREE_SPACE-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.MULTIPART_UPLOAD_TTL ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="MULTIPART_UPLOAD_TTL">Multipart TTL (seconds)</label>
-                    <input id="MULTIPART_UPLOAD_TTL" name="MULTIPART_UPLOAD_TTL" value="{{ general.MULTIPART_UPLOAD_TTL|default('86400') }}" inputmode="numeric">
+                    <input class="input" id="MULTIPART_UPLOAD_TTL" name="MULTIPART_UPLOAD_TTL"
+                           value="{{ form_old.MULTIPART_UPLOAD_TTL ?? general.MULTIPART_UPLOAD_TTL ?? '86400' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="MULTIPART_UPLOAD_TTL-error"{% endif %}>
+                    {% if err %}<p id="MULTIPART_UPLOAD_TTL-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.LIST_BUCKETS_CACHE_TIMEOUT ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="LIST_BUCKETS_CACHE_TIMEOUT">List buckets cache (seconds)</label>
-                    <input id="LIST_BUCKETS_CACHE_TIMEOUT" name="LIST_BUCKETS_CACHE_TIMEOUT" value="{{ general.LIST_BUCKETS_CACHE_TIMEOUT|default('60') }}" inputmode="numeric">
+                    <input class="input" id="LIST_BUCKETS_CACHE_TIMEOUT" name="LIST_BUCKETS_CACHE_TIMEOUT"
+                           value="{{ form_old.LIST_BUCKETS_CACHE_TIMEOUT ?? general.LIST_BUCKETS_CACHE_TIMEOUT ?? '60' }}"
+                           inputmode="numeric" pattern="[0-9]*" required
+                           data-error-required="Enter a value."
+                           data-error-pattern="Use only digits."
+                           {% if err %}aria-invalid="true" aria-describedby="LIST_BUCKETS_CACHE_TIMEOUT-error"{% endif %}>
+                    {% if err %}<p id="LIST_BUCKETS_CACHE_TIMEOUT-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
             </section>
         </div>
@@ -70,23 +127,45 @@
                 <p>Changing ADMIN_HOST takes effect on the next request. Make sure the new host resolves before saving.</p>
             </header>
             <section class="grid gap-4 md:grid-cols-2">
-                <div role="group" class="field">
+                {% set err = form_errors.ADMIN_HOST ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="ADMIN_HOST">Admin host (empty = any host)</label>
-                    <input id="ADMIN_HOST" name="ADMIN_HOST" value="{{ general.ADMIN_HOST|default('') }}" placeholder="admin.example.com">
+                    <input class="input" id="ADMIN_HOST" name="ADMIN_HOST"
+                           value="{{ form_old.ADMIN_HOST ?? general.ADMIN_HOST ?? '' }}"
+                           placeholder="admin.example.com" autocomplete="off"
+                           data-error-pattern="Use a hostname, optionally with a port."
+                           {% if err %}aria-invalid="true" aria-describedby="ADMIN_HOST-error"{% endif %}>
+                    {% if err %}<p id="ADMIN_HOST-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.ADMIN_UPLOAD_KEY ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="ADMIN_UPLOAD_KEY">Upload access key (empty = uploads disabled)</label>
-                    <input id="ADMIN_UPLOAD_KEY" name="ADMIN_UPLOAD_KEY" value="{{ general.ADMIN_UPLOAD_KEY|default('') }}" placeholder="tenant-a">
+                    <input class="input" id="ADMIN_UPLOAD_KEY" name="ADMIN_UPLOAD_KEY"
+                           value="{{ form_old.ADMIN_UPLOAD_KEY ?? general.ADMIN_UPLOAD_KEY ?? '' }}"
+                           placeholder="tenant-a" autocomplete="off"
+                           data-error-pattern="Use an access key id."
+                           {% if err %}aria-invalid="true" aria-describedby="ADMIN_UPLOAD_KEY-error"{% endif %}>
+                    {% if err %}<p id="ADMIN_UPLOAD_KEY-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
-                <div role="group" class="field">
+
+                {% set err = form_errors.S3_PUBLIC_HOST ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
                     <label for="S3_PUBLIC_HOST">S3 public host (for presigned links)</label>
-                    <input id="S3_PUBLIC_HOST" name="S3_PUBLIC_HOST" value="{{ general.S3_PUBLIC_HOST|default('') }}" placeholder="s3.example.com">
+                    <input class="input" id="S3_PUBLIC_HOST" name="S3_PUBLIC_HOST"
+                           value="{{ form_old.S3_PUBLIC_HOST ?? general.S3_PUBLIC_HOST ?? '' }}"
+                           placeholder="s3.example.com" autocomplete="off"
+                           data-error-pattern="Use a hostname, optionally with a port."
+                           {% if err %}aria-invalid="true" aria-describedby="S3_PUBLIC_HOST-error"{% endif %}>
+                    {% if err %}<p id="S3_PUBLIC_HOST-error" role="alert">{{ err }}</p>{% endif %}
                 </div>
+
                 <div class="space-y-3">
                     {% for field in bool_fields %}
                         {% set raw = general[field]|default('') %}
+                        {% set checked = form_old[field] is defined ? form_old[field] == '1' : raw in ['true', '1', 'on', 'yes'] %}
                         <div role="group" class="field" data-orientation="horizontal">
-                            <input id="{{ field }}" name="{{ field }}" type="checkbox" role="switch" value="1" {% if raw in ['true', '1', 'on', 'yes'] %}checked{% endif %}>
+                            <input id="{{ field }}" name="{{ field }}" type="checkbox" role="switch" value="1" {% if checked %}checked{% endif %}>
                             <label for="{{ field }}">{{ field }}</label>
                         </div>
                     {% endfor %}
@@ -105,10 +184,7 @@
                 <p>Removes unfinished uploads older than the configured TTL.</p>
             </header>
             <section>
-                <form method="post" action="{{ admin_path }}/maintenance/multipart" data-confirm="Remove expired multipart uploads now?">
-                    {% include 'partials/csrf.twig' %}
-                    <button class="btn" data-variant="outline">Run cleanup</button>
-                </form>
+                <button type="button" class="btn" data-variant="outline" data-dialog-open="multipart-cleanup">Run cleanup</button>
             </section>
         </div>
         <div class="card">
@@ -117,10 +193,7 @@
                 <p>Rebuilds the byte/object counters from the filesystem.</p>
             </header>
             <section>
-                <form method="post" action="{{ admin_path }}/maintenance/reconcile" data-confirm="Rebuild usage counters from disk?">
-                    {% include 'partials/csrf.twig' %}
-                    <button class="btn" data-variant="outline">Rebuild counters</button>
-                </form>
+                <button type="button" class="btn" data-variant="outline" data-dialog-open="usage-reconcile">Rebuild counters</button>
             </section>
         </div>
     </div>
@@ -138,4 +211,39 @@
             {% endif %}
         </section>
     </div>
+
+    {% embed 'partials/alert_dialog.twig' with {
+        id: 'multipart-cleanup',
+        title: 'Run multipart cleanup?',
+        description: 'Expired unfinished uploads are removed from disk. This action cannot be undone.'
+    } %}
+        {% block figure %}
+            <figure>
+                <svg class="size-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            </figure>
+        {% endblock %}
+        {% block body %}
+            <form method="post" action="{{ admin_path }}/maintenance/multipart" id="multipart-cleanup-form">
+                {% include 'partials/csrf.twig' %}
+            </form>
+        {% endblock %}
+        {% block actions %}
+            <button class="btn" data-variant="destructive" form="multipart-cleanup-form">Run cleanup</button>
+        {% endblock %}
+    {% endembed %}
+
+    {% embed 'partials/alert_dialog.twig' with {
+        id: 'usage-reconcile',
+        title: 'Rebuild usage counters?',
+        description: 'Counters are rebuilt from the filesystem. Running uploads may be counted twice until the next write.'
+    } %}
+        {% block body %}
+            <form method="post" action="{{ admin_path }}/maintenance/reconcile" id="usage-reconcile-form">
+                {% include 'partials/csrf.twig' %}
+            </form>
+        {% endblock %}
+        {% block actions %}
+            <button class="btn" form="usage-reconcile-form">Rebuild counters</button>
+        {% endblock %}
+    {% endembed %}
 {% endblock %}

@@ -1,0 +1,5 @@
+{% if form_errors._form is defined %}
+    <div class="alert" data-variant="destructive" role="alert">
+        <section>{{ form_errors._form }}</section>
+    </div>
+{% endif %}

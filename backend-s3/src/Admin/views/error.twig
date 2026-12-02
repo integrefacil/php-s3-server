@@ -3,13 +3,15 @@
 {% block title %}{{ status }}{% endblock %}
 
 {% block content %}
-    <div class="card">
-        <header>
-            <h2>{{ status }}</h2>
-            <p>{{ message }}</p>
-        </header>
-        <section>
-            <a class="btn" data-variant="outline" href="{{ admin_path }}">Back to dashboard</a>
-        </section>
+    <div class="mx-auto w-full max-w-md">
+        <div class="card">
+            <header>
+                <h2>{{ status }}</h2>
+                <p>{{ message }}</p>
+            </header>
+            <section>
+                <a class="btn" data-variant="outline" href="{{ admin_path }}">Back to dashboard</a>
+            </section>
+        </div>
     </div>
 {% endblock %}

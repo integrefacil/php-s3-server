@@ -16,9 +16,23 @@ body {
 }
 
 .sidebar > nav {
-    background-color: transparent;
-    border-right-width: 0;
     padding: 0.5rem;
+}
+
+/* O visual inset (nav transparente) só faz sentido no desktop. */
+@media (min-width: 48rem) {
+    .sidebar > nav {
+        background-color: transparent;
+        border-right-width: 0;
+    }
+}
+
+/* Backdrop do drawer mobile acompanha o tema em vez do preto fixo. */
+@media (max-width: 47.999rem) {
+    .sidebar:not([aria-hidden]),
+    .sidebar[aria-hidden="false"] {
+        background-color: color-mix(in oklab, var(--foreground) 50%, transparent);
+    }
 }
 
 body main.app-inset {
@@ -39,4 +53,33 @@ body main.app-inset {
     body main.app-inset {
         margin-left: 0.5rem;
     }
+}
+
+/*
+ * Dialog sizing. Basecoat only caps dialogs at `calc(100% - 2rem)`; the panel
+ * uses explicit sizes for forms and confirmations.
+ */
+:is(.dialog, .alert-dialog) > * {
+    border-radius: var(--radius-xl);
+}
+
+.dialog[data-size="sm"] > *,
+.alert-dialog[data-size="sm"] > * {
+    max-width: min(24rem, calc(100% - 2rem));
+}
+
+.dialog[data-size="md"] > * {
+    max-width: min(32rem, calc(100% - 2rem));
+}
+
+.dialog[data-size="lg"] > * {
+    max-width: min(42rem, calc(100% - 2rem));
+}
+
+.dialog[data-size="xl"] > * {
+    max-width: min(56rem, calc(100% - 2rem));
+}
+
+.dialog > * > section {
+    overflow-y: auto;
 }

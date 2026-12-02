@@ -2,105 +2,238 @@
 
 {% block title %}{{ bucket }}{% endblock %}
 {% block page_title %}{{ bucket }}{% endblock %}
-{% block page_actions %}<span class="text-sm text-muted-foreground">{{ objects|length }} object(s) on this page</span>{% endblock %}
+{% block page_description %}Objects stored in this bucket. Prefix and delimiter follow the S3 listing semantics.{% endblock %}
+
+{% block page_actions %}
+    <a class="btn" data-variant="outline" href="{{ admin_path }}/buckets">Buckets</a>
+    {% if uploads_enabled %}
+        <a class="btn" href="?bucket={{ bucket|url_encode }}&dialog=upload" data-dialog-open="object-upload">
+            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/></svg>
+            Upload object
+        </a>
+    {% endif %}
+{% endblock %}
 
 {% block content %}
-    <div class="flex flex-wrap items-center justify-between gap-3">
-        <nav aria-label="Breadcrumb">
-            <ol class="flex items-center gap-2 text-sm">
-                <li><a href="{{ admin_path }}/buckets">Buckets</a></li>
-                <li aria-hidden="true">/</li>
-                <li><span class="text-muted-foreground">{{ bucket }}</span></li>
-            </ol>
-        </nav>
-        <div class="flex items-center gap-2">
-            {% if uploads_enabled %}
-                <a class="btn" data-size="sm" href="{{ admin_path }}/objects/upload?bucket={{ bucket|url_encode }}">Upload object</a>
-            {% endif %}
+    <form method="get" action="{{ admin_path }}/objects" class="mb-4 flex flex-wrap items-end gap-3">
+        <input type="hidden" name="bucket" value="{{ bucket }}">
+        <div class="grow">
+            <div role="group" class="field">
+                <label for="prefix">Prefix</label>
+                <input class="input" id="prefix" name="prefix" value="{{ prefix }}" placeholder="folder/">
+            </div>
         </div>
-    </div>
-
-    <div class="card">
-        <header>
-            <h2>Browse</h2>
-            <p>Prefix and delimiter follow the S3 listing semantics.</p>
-        </header>
-        <section>
-            <form method="get" action="{{ admin_path }}/objects" class="flex flex-wrap items-end gap-3">
-                <input type="hidden" name="bucket" value="{{ bucket }}">
-                <div role="group" class="field grow">
-                    <label for="prefix">Prefix</label>
-                    <input id="prefix" name="prefix" value="{{ prefix }}" placeholder="folder/">
-                </div>
-                <div role="group" class="field">
-                    <label for="recursive">Listing mode</label>
-                    <select id="recursive" name="delimiter">
-                        <option value="/" {{ delimiter == '/' ? 'selected' : '' }}>Folders</option>
-                        <option value="" {{ delimiter == '' ? 'selected' : '' }}>Recursive</option>
-                    </select>
-                </div>
-                <button class="btn" data-variant="outline">Apply</button>
-            </form>
-        </section>
-    </div>
-
-    <div class="card">
-        <header>
-            <h2>Contents</h2>
-        </header>
-        <section>
-            {% if prefixes is empty and objects is empty %}
-                <p class="text-muted-foreground text-sm">This prefix is empty.</p>
-            {% else %}
-                <div class="table-container">
-                    <table class="table">
-                        <thead>
-                        <tr><th>Key</th><th>Size</th><th>Modified</th><th class="text-end">Actions</th></tr>
-                        </thead>
-                        <tbody>
-                        {% for common in prefixes %}
-                            <tr>
-                                <td>
-                                    <a href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ common|url_encode }}&delimiter={{ delimiter|url_encode }}">
-                                        {{ common }}
-                                    </a>
-                                </td>
-                                <td>—</td>
-                                <td>—</td>
-                                <td></td>
-                            </tr>
-                        {% endfor %}
-                        {% for object in objects %}
-                            <tr>
-                                <td><code class="break-all">{{ object.key }}</code></td>
-                                <td>{{ object.size|bytes }}</td>
-                                <td>{{ object.mtime|datetime }}</td>
-                                <td>
-                                    <div class="flex items-center justify-end gap-2">
-                                        <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/objects/download?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">Download</a>
-                                        <a class="btn" data-variant="ghost" data-size="sm" href="{{ admin_path }}/objects/link?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">Presigned link</a>
-                                        <form method="post" action="{{ admin_path }}/objects/delete" data-confirm="Delete {{ object.key }}?">
-                                            {% include 'partials/csrf.twig' %}
-                                            <input type="hidden" name="bucket" value="{{ bucket }}">
-                                            <input type="hidden" name="key" value="{{ object.key }}">
-                                            <button class="btn" data-variant="destructive" data-size="sm">Delete</button>
-                                        </form>
-                                    </div>
-                                </td>
-                            </tr>
-                        {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-                {% if truncated %}
-                    <div class="mt-4">
-                        <a class="btn" data-variant="outline"
-                           href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ prefix|url_encode }}&delimiter={{ delimiter|url_encode }}&after={{ next_marker|url_encode }}">
-                            Next page
-                        </a>
+        <div class="w-48">
+            <div role="group" class="field">
+                <label for="delimiter">Listing mode</label>
+                <div id="listing-mode" class="combobox">
+                    <input id="delimiter" type="text" role="combobox"
+                           value="{{ mode == 'recursive' ? 'Recursive' : 'Folders' }}"
+                           placeholder="Folders" autocomplete="off" autocorrect="off" spellcheck="false"
+                           aria-autocomplete="list" aria-expanded="false" aria-controls="listing-mode-listbox">
+                    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="combobox-trigger-icon"><path d="m6 9 6 6 6-6"/></svg>
+                    <div id="listing-mode-popover" data-popover aria-hidden="true">
+                        <div role="listbox" id="listing-mode-listbox" aria-orientation="vertical" data-empty="No matches.">
+                            <div role="option" data-value="folders" data-label="Folders">Folders</div>
+                            <div role="option" data-value="recursive" data-label="Recursive">Recursive</div>
+                        </div>
                     </div>
-                {% endif %}
+                    <input type="hidden" name="delimiter" value="{{ mode }}">
+                </div>
+            </div>
+        </div>
+        <button class="btn" data-variant="outline">Apply</button>
+    </form>
+
+    {% if prefixes is empty and objects is empty %}
+        <section class="empty">
+            <header>
+                <figure>
+                    <svg class="size-6" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                </figure>
+                <h3>This prefix is empty</h3>
+                <p>Upload an object or choose another prefix.</p>
+            </header>
+            {% if uploads_enabled %}
+                <footer>
+                    <a class="btn" href="?bucket={{ bucket|url_encode }}&dialog=upload" data-dialog-open="object-upload">Upload object</a>
+                </footer>
             {% endif %}
         </section>
-    </div>
+    {% else %}
+        <div class="table-container">
+            <table class="table">
+                <thead>
+                <tr><th>Key</th><th>Size</th><th>Modified</th><th class="text-end">Actions</th></tr>
+                </thead>
+                <tbody>
+                {% for common in prefixes %}
+                    <tr>
+                        <td>
+                            <a class="font-medium" href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ common|url_encode }}&delimiter={{ mode|url_encode }}">
+                                {{ common }}
+                            </a>
+                        </td>
+                        <td>—</td>
+                        <td>—</td>
+                        <td></td>
+                    </tr>
+                {% endfor %}
+                {% for object in objects %}
+                    <tr>
+                        <td><code class="break-all">{{ object.key }}</code></td>
+                        <td class="tabular-nums">{{ object.size|bytes }}</td>
+                        <td class="whitespace-nowrap">{{ object.mtime|datetime }}</td>
+                        <td>
+                            <div class="dropdown-menu ml-auto">
+                                <button type="button" class="btn" data-variant="ghost" data-size="icon-sm"
+                                        id="object-actions-{{ loop.index }}-trigger"
+                                        aria-haspopup="menu" aria-expanded="false"
+                                        aria-controls="object-actions-{{ loop.index }}" aria-label="Actions for {{ object.key }}">
+                                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                                </button>
+                                <div data-popover aria-hidden="true" data-align="end">
+                                    <div role="menu" id="object-actions-{{ loop.index }}" aria-labelledby="object-actions-{{ loop.index }}-trigger">
+                                        <a role="menuitem" href="{{ admin_path }}/objects/download?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">
+                                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                                            Download
+                                        </a>
+                                        <a role="menuitem" href="{{ admin_path }}/objects/link?bucket={{ bucket|url_encode }}&key={{ object.key|url_encode }}">
+                                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                                            Presigned link
+                                        </a>
+                                        <hr role="separator">
+                                        <div role="menuitem" data-variant="destructive"
+                                             data-dialog-open="object-delete"
+                                             data-bucket="{{ bucket }}"
+                                             data-key="{{ object.key }}">
+                                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                                            Delete object
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if truncated %}
+            <nav role="navigation" aria-label="pagination" class="mt-4 flex w-full justify-center">
+                <ul class="flex flex-row items-center gap-1">
+                    <li>
+                        <a class="btn" data-variant="outline"
+                           href="{{ admin_path }}/objects?bucket={{ bucket|url_encode }}&prefix={{ prefix|url_encode }}&delimiter={{ mode|url_encode }}&after={{ next_marker|url_encode }}">
+                            Next page
+                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                        </a>
+                    </li>
+                </ul>
+            </nav>
+        {% endif %}
+    {% endif %}
+
+    {% embed 'partials/dialog.twig' with {
+        id: 'object-upload',
+        title: 'Upload object',
+        description: 'Uploads count against the access key configured for the panel, exactly like a normal S3 PUT.',
+        auto: dialog == 'upload',
+        size: 'lg'
+    } %}
+        {% block body %}
+            {% include 'partials/form_alert.twig' %}
+
+            {% if not uploads_enabled %}
+                <div class="alert" data-variant="destructive" role="alert">
+                    <h2>Uploads are disabled</h2>
+                    <section>
+                        Set <code>ADMIN_UPLOAD_KEY</code> to an access key defined in <code>config.ini</code>.
+                        Uploads are counted against that key's quotas.
+                    </section>
+                </div>
+            {% endif %}
+
+            <form method="post" action="{{ admin_path }}/objects/upload" enctype="multipart/form-data"
+                  id="object-upload-form" class="space-y-4">
+                {% include 'partials/csrf.twig' %}
+                <input type="hidden" name="bucket" value="{{ bucket }}">
+
+                {% set keyError = form_errors.key ?? null %}
+                <div role="group" class="field" {% if keyError %}data-invalid{% endif %}>
+                    <label for="object-key">Object key</label>
+                    <input class="input" id="object-key" name="key" value="{{ form_old.key ?? '' }}"
+                           placeholder="folder/file.txt" autocomplete="off" required
+                           data-error-required="Enter the object key."
+                           {% if keyError %}aria-invalid="true" aria-describedby="object-key-error"{% endif %}>
+                    {% if keyError %}
+                        <p id="object-key-error" role="alert">{{ keyError }}</p>
+                    {% else %}
+                        <p>Slashes create folders in the S3 listing.</p>
+                    {% endif %}
+                </div>
+
+                {% set fileError = form_errors.file ?? null %}
+                <div role="group" class="field" {% if fileError %}data-invalid{% endif %}>
+                    <label for="object-file">File</label>
+                    <input class="input" id="object-file" name="file" type="file" required
+                           data-error-required="Choose a file to upload."
+                           {% if client_max_bytes > 0 %}
+                               data-max-bytes="{{ client_max_bytes }}"
+                               data-max-label="{{ client_max_bytes|bytes }}"
+                               data-error-max-bytes="The file is larger than the {max} limit."
+                           {% endif %}
+                           {% if fileError %}aria-invalid="true" aria-describedby="object-file-error"{% endif %}>
+                    {% if fileError %}
+                        <p id="object-file-error" role="alert">{{ fileError }}</p>
+                    {% endif %}
+                </div>
+
+                <details>
+                    <summary class="text-sm font-medium">Upload limits</summary>
+                    <div class="table-container mt-3">
+                        <table class="table">
+                            <tbody>
+                            <tr><td>Upload key</td><td><code>{{ upload_key }}</code></td></tr>
+                            <tr><td>Key file limit</td><td>{{ file_max_size == 0 ? 'unlimited' : file_max_size|bytes }}</td></tr>
+                            <tr><td>Key quota</td><td>{{ quota == 0 ? 'unlimited' : quota|bytes }}</td></tr>
+                            <tr><td>Max request / part</td><td>{{ max_upload == 0 ? 'unlimited' : max_upload|bytes }}</td></tr>
+                            <tr><td>Max object size</td><td>{{ max_object == 0 ? 'unlimited' : max_object|bytes }}</td></tr>
+                            <tr><td>PHP upload limit</td><td>{{ upload_max_filesize }} (post_max_size {{ post_max_size }})</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </details>
+            </form>
+        {% endblock %}
+        {% block footer %}
+            <button type="button" class="btn" data-variant="outline" data-dialog-close>Cancel</button>
+            <button class="btn" form="object-upload-form" {% if not uploads_enabled or not upload_key_known %}disabled{% endif %}>Upload</button>
+        {% endblock %}
+    {% endembed %}
+
+    {% embed 'partials/alert_dialog.twig' with {
+        id: 'object-delete',
+        title: 'Delete object?',
+        description: 'This action cannot be undone. The object will be removed from the bucket immediately.'
+    } %}
+        {% block figure %}
+            <figure>
+                <svg class="size-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            </figure>
+        {% endblock %}
+        {% block body %}
+            <form method="post" action="{{ admin_path }}/objects/delete" id="object-delete-form">
+                {% include 'partials/csrf.twig' %}
+                <input type="hidden" name="bucket" data-fill="bucket">
+                <input type="hidden" name="key" data-fill="key">
+            </form>
+            <p class="text-sm text-muted-foreground">
+                Object <code class="break-all font-mono font-medium" data-fill-text="key"></code> will be deleted.
+            </p>
+        {% endblock %}
+        {% block actions %}
+            <button class="btn" data-variant="destructive" form="object-delete-form">Delete object</button>
+        {% endblock %}
+    {% endembed %}
 {% endblock %}

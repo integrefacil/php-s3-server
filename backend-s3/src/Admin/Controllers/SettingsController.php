@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace S3Gateway\Admin\Controllers;
 
-use S3Gateway\Admin\HttpError;
 use S3Gateway\Admin\Support\LogTail;
 use S3Gateway\Config;
 
@@ -65,24 +64,66 @@ final class SettingsController extends Controller
         }
         $this->requirePost();
 
-        $values = [];
+        $raw = [];
+        $old = [];
+        $errors = [];
 
         foreach (self::INT_FIELDS as $field) {
-            $values[$field] = (string)$this->post($field, '0');
+            $value = trim((string)$this->post($field, ''));
+            $raw[$field] = $value;
+            $old[$field] = $value;
+
+            if (preg_match('/^\d+$/', $value) !== 1) {
+                $errors[$field] = 'Use a non-negative integer.';
+            }
         }
 
         foreach (self::STRING_FIELDS as $field) {
-            $values[$field] = (string)$this->post($field, '');
+            $value = trim((string)$this->post($field, ''));
+            $raw[$field] = $value;
+            $old[$field] = $value;
         }
 
         foreach (self::BOOL_FIELDS as $field) {
-            $values[$field] = $this->post($field) === '1' ? 'true' : 'false';
+            $old[$field] = $this->post($field) === '1' ? '1' : '';
+        }
+
+        foreach (['ADMIN_HOST', 'S3_PUBLIC_HOST'] as $field) {
+            $value = $raw[$field];
+            if ($value !== '' && preg_match('/^[A-Za-z0-9.-]+(:\d+)?$/', $value) !== 1) {
+                $errors[$field] = 'Use a hostname, optionally with a port.';
+            }
+        }
+
+        $uploadKey = $raw['ADMIN_UPLOAD_KEY'];
+        if ($uploadKey !== '' && preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/', $uploadKey) !== 1) {
+            $errors['ADMIN_UPLOAD_KEY'] = 'Use an access key id.';
+        }
+
+        if ($errors !== []) {
+            $this->backWithErrors($this->ctx->adminPath . '/settings', $errors, $old);
+            return;
+        }
+
+        $values = [];
+
+        foreach (self::INT_FIELDS as $field) {
+            $values[$field] = $raw[$field];
+        }
+
+        foreach (self::STRING_FIELDS as $field) {
+            $values[$field] = $raw[$field];
+        }
+
+        foreach (self::BOOL_FIELDS as $field) {
+            $values[$field] = $old[$field] === '1' ? 'true' : 'false';
         }
 
         try {
             $changes = $this->ctx->config->setGeneralValues($values);
         } catch (\InvalidArgumentException $e) {
-            throw new HttpError(422, $e->getMessage());
+            $this->backWithErrors($this->ctx->adminPath . '/settings', ['_form' => $e->getMessage()], $old);
+            return;
         }
 
         if ($changes === []) {

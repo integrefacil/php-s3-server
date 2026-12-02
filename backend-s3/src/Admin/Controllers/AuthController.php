@@ -31,13 +31,24 @@ final class AuthController extends Controller
         $wait = $this->ctx->rateLimiter->retryAfter($ip, $username);
         if ($wait > 0) {
             $this->ctx->record('auth.locked', $username, ['retry_after' => $wait]);
-            $this->ctx->flash->add('error', "Too many failed attempts. Try again in {$wait} seconds.");
+            $this->ctx->formState->store(
+                ['_form' => "Too many failed attempts. Try again in {$wait} seconds."],
+                ['username' => $username]
+            );
             $this->render('login.twig', ['active' => 'login', 'username' => $username], 429);
             return;
         }
 
         if ($username === '' || $password === '') {
-            $this->ctx->flash->add('error', 'Username and password are required.');
+            $errors = [];
+            if ($username === '') {
+                $errors['username'] = 'Enter your username.';
+            }
+            if ($password === '') {
+                $errors['password'] = 'Enter your password.';
+            }
+
+            $this->ctx->formState->store($errors, ['username' => $username]);
             $this->render('login.twig', ['active' => 'login', 'username' => $username], 422);
             return;
         }
@@ -47,7 +58,10 @@ final class AuthController extends Controller
         if ($result === 'invalid') {
             $this->ctx->rateLimiter->record($ip, $username, false);
             $this->ctx->record('auth.failed', $username);
-            $this->ctx->flash->add('error', 'Invalid username or password.');
+            $this->ctx->formState->store(
+                ['_form' => 'Invalid username or password.'],
+                ['username' => $username]
+            );
             $this->render('login.twig', ['active' => 'login', 'username' => $username], 401);
             return;
         }
@@ -92,7 +106,9 @@ final class AuthController extends Controller
 
         $wait = $this->ctx->rateLimiter->retryAfter($ip, 'totp');
         if ($wait > 0) {
-            $this->ctx->flash->add('error', "Too many failed codes. Try again in {$wait} seconds.");
+            $this->ctx->formState->store(
+                ['_form' => "Too many failed codes. Try again in {$wait} seconds."]
+            );
             $this->render('totp.twig', ['active' => 'login'], 429);
             return;
         }
@@ -100,7 +116,7 @@ final class AuthController extends Controller
         if (!$this->ctx->auth->completeTotp($code)) {
             $this->ctx->rateLimiter->record($ip, 'totp', false);
             $this->ctx->record('auth.totp_failed');
-            $this->ctx->flash->add('error', 'Invalid or expired code.');
+            $this->ctx->formState->store(['code' => 'Invalid or expired code.']);
             $this->render('totp.twig', ['active' => 'login'], 401);
             return;
         }

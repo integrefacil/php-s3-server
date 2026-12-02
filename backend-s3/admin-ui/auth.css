@@ -1,0 +1,81 @@
+/*
+ * Telas de autenticação (login e TOTP): card dividido com ilustração lateral.
+ * O tema é controlado pela classe `html.dark`, então a variante `dark:` do
+ * Tailwind não se aplica; a imagem é tratada aqui.
+ */
+
+/*
+ * Largura fixa: 24rem no mobile (fluida só abaixo disso) e 44rem a partir de
+ * 768px, sem acompanhar a viewport. O card é centralizado pelo <main> e a
+ * imagem lateral não participa do cálculo de altura.
+ */
+.auth-layout {
+    width: 100%;
+    max-width: 24rem;
+}
+
+@media (min-width: 48rem) {
+    .auth-layout {
+        width: 44rem;
+        max-width: 44rem;
+    }
+}
+
+.auth-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-block: 0;
+}
+
+@media (min-width: 48rem) {
+    .auth-card {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+}
+
+.auth-card > section {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.5rem;
+    padding: 1.5rem;
+}
+
+@media (min-width: 48rem) {
+    .auth-card > section {
+        padding: 2rem;
+    }
+}
+
+.auth-card > figure {
+    position: relative;
+    overflow: hidden;
+    margin: 0;
+    background-color: var(--muted);
+}
+
+@media (max-width: 47.999rem) {
+    .auth-card > figure {
+        display: none;
+    }
+}
+
+/*
+ * A imagem é ancorada na figure para não influenciar a altura da linha do
+ * grid. Sem isso, `height: 100%` resolve para `auto` (figure sem altura
+ * definida) e a proporção intrínseca do SVG faz o card crescer junto com a
+ * largura da tela.
+ */
+.auth-illustration {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+html.dark .auth-illustration {
+    filter: grayscale(1) brightness(0.2);
+}
+

@@ -213,10 +213,24 @@ def main() -> int:
 
         print("Buckets and objects")
         status, _, body = client.request("GET", "/admin/buckets")
+        checks.check(
+            "bucket page uses dialogs",
+            b'data-dialog-open="bucket-create"' in body and b'id="bucket-delete"' in body,
+        )
         token = csrf(body)
 
+        status, _, body = post_form(client, "/admin/buckets/create", {"_csrf": token, "bucket": "Bad_Name"})
+        checks.check(
+            "invalid bucket renders an inline error",
+            status == 200 and b'id="bucket-name-error"' in body and b'data-dialog-auto' in body,
+            f"status {status}",
+        )
+
+        status, _, body = client.request("GET", "/admin/buckets?dialog=create")
+        token = csrf(body)
         status, _, body = post_form(client, "/admin/buckets/create", {"_csrf": token, "bucket": "e2e-bucket"})
         checks.check("bucket created", status == 200 and b"e2e-bucket" in body, f"status {status}")
+        checks.check("bucket list is a table", b'<table class="table"' in body)
         checks.check("bucket exists on disk", (data_dir / "e2e-bucket").is_dir())
 
         status, _, body = client.request("GET", "/admin/objects/upload?bucket=e2e-bucket")
@@ -271,13 +285,23 @@ def main() -> int:
             "too-big.bin",
             b"x" * 4096,
         )
-        checks.check("quota blocks oversized upload", status == 403, f"status {status}")
+        checks.check(
+            "quota blocks oversized upload with an inline error",
+            status == 200 and b'id="object-file-error"' in body and b"too-big.bin" in body,
+            f"status {status}",
+        )
         checks.check("no partial object written", not (data_dir / "e2e-bucket" / "too-big.bin").exists())
 
         build_config(config, data_dir)
 
         print("Access keys")
         status, _, body = client.request("GET", "/admin/keys")
+        checks.check(
+            "keys page is a table with dialogs",
+            b'<table class="table"' in body
+            and b'data-dialog-open="key-create"' in body
+            and b'id="key-edit"' in body,
+        )
         token = csrf(body)
         status, _, body = post_form(
             client,
@@ -296,6 +320,32 @@ def main() -> int:
         checks.check("key persisted", "[keys.tenant-a]" in saved and "storage_quota=2048" in saved)
 
         print("Settings")
+        status, _, body = client.request("GET", "/admin/settings")
+        token = csrf(body)
+
+        status, _, body = post_form(
+            client,
+            "/admin/settings",
+            {
+                "_csrf": token,
+                "MAX_UPLOAD_SIZE": "not-a-number",
+                "MAX_OBJECT_SIZE": "0",
+                "STORAGE_QUOTA": "0",
+                "MAX_OBJECTS": "0",
+                "MIN_FREE_SPACE": "0",
+                "MULTIPART_UPLOAD_TTL": "86400",
+                "LIST_BUCKETS_CACHE_TIMEOUT": "60",
+                "ADMIN_HOST": "",
+                "ADMIN_UPLOAD_KEY": UPLOAD_KEY,
+                "S3_PUBLIC_HOST": "",
+            },
+        )
+        checks.check(
+            "invalid settings render a field error",
+            status == 200 and b'id="MAX_UPLOAD_SIZE-error"' in body,
+            f"status {status}",
+        )
+
         status, _, body = client.request("GET", "/admin/settings")
         token = csrf(body)
         status, _, body = post_form(
@@ -321,6 +371,10 @@ def main() -> int:
         status, _, body = client.request("GET", "/admin/audit")
         checks.check("audit page renders", status == 200 and b"Audit log" in body)
         checks.check("audit recorded the key creation", b"key.create" in body)
+        checks.check(
+            "audit action uses a combobox",
+            b'role="combobox"' in body and b'id="audit-action-listbox"' in body,
+        )
 
         status, _, body = client.request("GET", "/admin/settings")
         token = csrf(body)

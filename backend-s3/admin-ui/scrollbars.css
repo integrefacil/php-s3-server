@@ -1,0 +1,50 @@
+/*
+ * Scrollbars seguem o tema do painel em todas as áreas roláveis: página,
+ * popovers (combobox/dropdown), tabelas e blocos de código. As variáveis
+ * --scrollbar-* vêm do Basecoat e o tom do polegar é definido em theme.css.
+ */
+
+html,
+body,
+[data-popover],
+.table-container,
+pre {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+[data-popover]::-webkit-scrollbar,
+.table-container::-webkit-scrollbar,
+pre::-webkit-scrollbar {
+    width: var(--scrollbar-sm-width);
+    height: var(--scrollbar-sm-width);
+}
+
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track,
+[data-popover]::-webkit-scrollbar-track,
+.table-container::-webkit-scrollbar-track,
+pre::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+}
+
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
+[data-popover]::-webkit-scrollbar-thumb,
+.table-container::-webkit-scrollbar-thumb,
+pre::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: var(--scrollbar-radius);
+}
+
+/*
+ * Popovers fechados continuam no layout (visibility: hidden) e inflam o
+ * scrollWidth/scrollHeight das tabelas, criando barras fantasmas. Removê-los
+ * do fluxo evita isso; o Basecoat os exibe novamente ao abrir
+ * (aria-hidden="false").
+ */
+.table-container [data-popover][aria-hidden='true'] {
+    display: none;
+}

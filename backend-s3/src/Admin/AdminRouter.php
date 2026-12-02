@@ -24,6 +24,7 @@ use S3Gateway\Admin\Security\SessionStore;
 use S3Gateway\Admin\Support\AdminContext;
 use S3Gateway\Admin\Support\ConfigEditor;
 use S3Gateway\Admin\Support\Flash;
+use S3Gateway\Admin\Support\FormState;
 use S3Gateway\Admin\Support\View;
 use S3Gateway\Config;
 use S3Gateway\Exception\S3Exception;
@@ -47,6 +48,7 @@ final class AdminRouter
         'admin.js' => 'text/javascript; charset=utf-8',
         'inter-latin-wght-normal.woff2' => 'font/woff2',
         'favicon.svg' => 'image/svg+xml',
+        'auth-illustration.svg' => 'image/svg+xml',
     ];
 
     public function __construct(private ?Request $request = null, private ?Response $response = null, private readonly ?\PDO $pdo = null, private readonly ?SessionStore $session = null, private ?View $view = null)
@@ -198,6 +200,7 @@ final class AdminRouter
             sessions: $handler,
             users: $users,
             flash: new Flash($session),
+            formState: new FormState($session),
             adminPath: Config::adminPath(),
             secure: $this->secure(),
         );

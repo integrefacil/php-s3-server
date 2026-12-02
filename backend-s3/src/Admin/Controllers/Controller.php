@@ -19,12 +19,16 @@ abstract class Controller
     {
         $assetFile = \S3Gateway\Config::appRoot() . '/assets/admin/app.css';
         $version = @filemtime($assetFile);
+        $form = $this->ctx->formState->pull();
 
         $payload = array_merge([
             'admin_path' => $this->ctx->adminPath,
             'current_user' => $this->ctx->user(),
             'csrf_token' => $this->ctx->csrf->token(),
             'flash' => $this->ctx->flash->pull(),
+            'form_errors' => $form['errors'],
+            'form_old' => $form['old'],
+            'dialog' => (string)($this->query('dialog', '') ?? ''),
             'theme' => $this->theme(),
             'asset_base' => $this->ctx->adminPath . '/assets',
             'asset_version' => $version === false ? '0' : (string)$version,
@@ -41,6 +45,19 @@ abstract class Controller
             ->setHeader('Cache-Control', 'no-store')
             ->setBody($body)
             ->send();
+    }
+
+    /**
+     * Send the user back to a form with field-level errors and the submitted
+     * values, so the view can render them below each control.
+     *
+     * @param array<string,string> $errors
+     * @param array<string,string> $old
+     */
+    protected function backWithErrors(string $path, array $errors, array $old = []): void
+    {
+        $this->ctx->formState->store($errors, $old);
+        $this->redirect($path);
     }
 
     protected function redirect(string $path, int $status = 303): void

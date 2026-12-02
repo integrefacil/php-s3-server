@@ -2,6 +2,7 @@
 
 {% block title %}Dashboard{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
+{% block page_description %}Storage usage, pending uploads and recent administrative activity.{% endblock %}
 
 {% block page_actions %}
     <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/audit">Open audit</a>
@@ -171,7 +172,7 @@
                         <th>Actor</th>
                         <th>Action</th>
                         <th>Target</th>
-                        <th>IP</th>
+                        <th class="hidden xl:table-cell">IP</th>
                     </tr>
                     </thead>
                     <tbody>
@@ -181,7 +182,7 @@
                             <td>{{ entry.actor ?? '—' }}</td>
                             <td><span class="badge" data-variant="outline">{{ entry.action }}</span></td>
                             <td class="max-w-[360px] truncate">{{ entry.target ?? '—' }}</td>
-                            <td>{{ entry.ip ?? '—' }}</td>
+                            <td class="hidden xl:table-cell">{{ entry.ip ?? '—' }}</td>
                         </tr>
                     {% else %}
                         <tr>

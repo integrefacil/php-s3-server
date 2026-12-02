@@ -34,6 +34,7 @@ final readonly class AdminContext
         public SqliteSessionHandler $sessions,
         public UserRepository $users,
         public Flash $flash,
+        public FormState $formState,
         public string $adminPath,
         public bool $secure,
     ) {

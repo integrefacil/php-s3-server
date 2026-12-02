@@ -25,10 +25,9 @@ final class ObjectAdminController extends Controller
         }
 
         $prefix = (string)$this->query('prefix', '');
-        $delimiter = $this->query('delimiter', '/') ?? '/';
-        if ($delimiter !== '' && $delimiter !== '/') {
-            $delimiter = '/';
-        }
+        $rawMode = (string)($this->query('delimiter', 'folders') ?? 'folders');
+        $mode = in_array($rawMode, ['recursive', ''], true) ? 'recursive' : 'folders';
+        $delimiter = $mode === 'recursive' ? '' : '/';
         $after = (string)$this->query('after', '');
 
         $listing = $this->ctx->storage->listObjects(
@@ -51,18 +50,20 @@ final class ObjectAdminController extends Controller
             ];
         }
 
-        $this->render('buckets/objects.twig', [
+        $upload = $this->uploadData();
+
+        $this->render('buckets/objects.twig', array_merge($upload, [
             'active' => 'buckets',
             'bucket' => $bucket,
             'prefix' => $prefix,
-            'delimiter' => $delimiter,
+            'mode' => $mode,
             'after' => $after,
             'objects' => $objects,
             'prefixes' => $listing['commonPrefixes'],
             'truncated' => (bool)$listing['isTruncated'],
             'next_marker' => (string)$listing['nextMarker'],
-            'uploads_enabled' => Config::adminUploadKey() !== '',
-        ]);
+            'uploads_enabled' => $upload['upload_key_known'],
+        ]));
     }
 
     public function download(): void
@@ -134,20 +135,7 @@ final class ObjectAdminController extends Controller
             throw new HttpError(404, 'Bucket not found.');
         }
 
-        $key = Config::adminUploadKey();
-
-        $this->render('buckets/upload.twig', [
-            'active' => 'buckets',
-            'bucket' => $bucket,
-            'upload_key' => $key,
-            'upload_key_known' => $key !== '' && Config::getSecretKey($key) !== null,
-            'max_upload' => Config::maxUploadSize(),
-            'max_object' => Config::maxObjectSize(),
-            'file_max_size' => $key === '' ? 0 : Config::getFileMaxSize($key),
-            'quota' => $key === '' ? 0 : Config::getStorageQuota($key),
-            'upload_max_filesize' => (string)ini_get('upload_max_filesize'),
-            'post_max_size' => (string)ini_get('post_max_size'),
-        ]);
+        $this->redirect($this->objectsUrl($bucket) . '&dialog=upload');
     }
 
     public function upload(): void
@@ -158,86 +146,116 @@ final class ObjectAdminController extends Controller
         $this->requirePost();
 
         $bucket = (string)$this->post('bucket', '');
-        $key = (string)$this->post('key', '');
+        $key = trim((string)$this->post('key', ''));
 
         if ($bucket === '' || !$this->ctx->storage->bucketExists($bucket)) {
             throw new HttpError(404, 'Bucket not found.');
         }
 
-        if ($key === '') {
-            throw new HttpError(422, 'Object key is required.');
-        }
-
         $accessKeyId = Config::adminUploadKey();
-        if ($accessKeyId === '' || Config::getSecretKey($accessKeyId) === null) {
-            throw new HttpError(403, 'Panel uploads are disabled. Set ADMIN_UPLOAD_KEY to an access key defined in config.ini.');
+        $errors = [];
+
+        if ($key === '') {
+            $errors['key'] = 'Enter the object key.';
         }
 
-        if (!Config::isBucketAllowed($accessKeyId, $bucket)) {
-            throw new HttpError(403, "The upload key is not allowed to write to bucket \"{$bucket}\".");
+        if ($accessKeyId === '' || Config::getSecretKey($accessKeyId) === null) {
+            $errors['_form'] = 'Panel uploads are disabled. Set ADMIN_UPLOAD_KEY to an access key defined in config.ini.';
+        } elseif (!Config::isBucketAllowed($accessKeyId, $bucket)) {
+            $errors['_form'] = "The upload key is not allowed to write to bucket \"{$bucket}\".";
         }
 
         $file = $_FILES['file'] ?? null;
         if (!is_array($file)) {
-            throw new HttpError(422, 'Choose a file to upload.');
+            $errors['file'] = 'Choose a file to upload.';
         }
 
+        if ($errors !== []) {
+            $this->backWithErrors($this->objectsUrl($bucket) . '&dialog=upload', $errors, ['key' => $key]);
+            return;
+        }
+
+        /** @var array{error?: int, tmp_name?: string, size?: int} $file */
         $error = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($error !== UPLOAD_ERR_OK) {
-            throw new HttpError(422, $this->uploadErrorMessage($error));
+            $this->backWithErrors(
+                $this->objectsUrl($bucket) . '&dialog=upload',
+                ['file' => $this->uploadErrorMessage($error)],
+                ['key' => $key]
+            );
+            return;
         }
 
         $tmp = (string)($file['tmp_name'] ?? '');
         if ($tmp === '' || !is_uploaded_file($tmp)) {
-            throw new HttpError(422, 'The uploaded file could not be read.');
+            $this->backWithErrors(
+                $this->objectsUrl($bucket) . '&dialog=upload',
+                ['file' => 'The uploaded file could not be read.'],
+                ['key' => $key]
+            );
+            return;
         }
 
         $size = (int)($file['size'] ?? 0);
 
-        $quota = new QuotaGuard($this->ctx->storage->getUsageStore());
-        $destPath = $this->ctx->storage->getPathResolver()->objectPath($bucket, $key);
-        clearstatcache(true, $destPath);
-        $replaced = is_file($destPath);
-        $oldBytes = $replaced ? (int)filesize($destPath) : 0;
+        try {
+            $quota = new QuotaGuard($this->ctx->storage->getUsageStore());
+            $destPath = $this->ctx->storage->getPathResolver()->objectPath($bucket, $key);
+            clearstatcache(true, $destPath);
+            $replaced = is_file($destPath);
+            $oldBytes = $replaced ? (int)filesize($destPath) : 0;
 
-        $quota->assertObjects($accessKeyId, $replaced ? 0 : 1);
-        $maxBytes = $quota->maxUploadBytes($accessKeyId, $oldBytes);
-        $quota->assertDeclaredSize($accessKeyId, $size, $oldBytes);
-        $this->ctx->storage->getDiskGuard()->assertCanWrite($size);
+            $quota->assertObjects($accessKeyId, $replaced ? 0 : 1);
+            $maxBytes = $quota->maxUploadBytes($accessKeyId, $oldBytes);
+            $quota->assertDeclaredSize($accessKeyId, $size, $oldBytes);
+            $this->ctx->storage->getDiskGuard()->assertCanWrite($size);
 
-        $meta = $this->ctx->storage->putObjectFromStream(
-            $bucket,
-            $key,
-            function (callable $sink) use ($tmp, $maxBytes): void {
-                $fp = @fopen($tmp, 'rb');
-                if ($fp === false) {
-                    throw new HttpError(500, 'Cannot read the uploaded file.');
-                }
-
-                $total = 0;
-                try {
-                    while (!feof($fp)) {
-                        $chunk = fread($fp, 65536);
-                        if ($chunk === false) {
-                            throw new HttpError(500, 'Cannot read the uploaded file.');
-                        }
-                        if ($chunk === '') {
-                            break;
-                        }
-                        $total += strlen($chunk);
-                        if ($maxBytes > 0 && $total > $maxBytes) {
-                            throw S3Exception::entityTooLarge($total, $maxBytes);
-                        }
-                        $sink($chunk);
+            $meta = $this->ctx->storage->putObjectFromStream(
+                $bucket,
+                $key,
+                function (callable $sink) use ($tmp, $maxBytes): void {
+                    $fp = @fopen($tmp, 'rb');
+                    if ($fp === false) {
+                        throw new HttpError(500, 'Cannot read the uploaded file.');
                     }
-                } finally {
-                    fclose($fp);
+
+                    $total = 0;
+                    try {
+                        while (!feof($fp)) {
+                            $chunk = fread($fp, 65536);
+                            if ($chunk === false) {
+                                throw new HttpError(500, 'Cannot read the uploaded file.');
+                            }
+                            if ($chunk === '') {
+                                break;
+                            }
+                            $total += strlen($chunk);
+                            if ($maxBytes > 0 && $total > $maxBytes) {
+                                throw S3Exception::entityTooLarge($total, $maxBytes);
+                            }
+                            $sink($chunk);
+                        }
+                    } finally {
+                        fclose($fp);
+                    }
                 }
-            }
-        );
+            );
+        } catch (S3Exception|HttpError $e) {
+            $this->backWithErrors(
+                $this->objectsUrl($bucket) . '&dialog=upload',
+                ['file' => $e->getMessage()],
+                ['key' => $key]
+            );
+            return;
+        }
 
         if ($meta === null) {
-            throw new HttpError(500, 'Failed to store the object.');
+            $this->backWithErrors(
+                $this->objectsUrl($bucket) . '&dialog=upload',
+                ['_form' => 'Failed to store the object.'],
+                ['key' => $key]
+            );
+            return;
         }
 
         $this->ctx->record('object.upload', "{$bucket}/{$key}", [
@@ -246,8 +264,7 @@ final class ObjectAdminController extends Controller
             'key_id' => $accessKeyId,
         ]);
         $this->ctx->flash->add('success', "Uploaded \"{$key}\" (" . \S3Gateway\Admin\Support\Bytes::format($meta['size']) . ').');
-        $this->redirect($this->ctx->adminPath . '/objects?bucket=' . rawurlencode($bucket)
-            . '&prefix=' . rawurlencode($this->prefixOf($key)));
+        $this->redirect($this->objectsUrl($bucket, $this->prefixOf($key)));
     }
 
     public function delete(): void
@@ -261,13 +278,52 @@ final class ObjectAdminController extends Controller
         $key = (string)$this->post('key', '');
 
         if ($key === '' || !$this->ctx->storage->deleteObject($bucket, $key)) {
-            throw new HttpError(404, 'Object not found.');
+            $this->ctx->flash->add('error', 'Object not found.');
+            $this->redirect($this->objectsUrl($bucket));
+            return;
         }
 
         $this->ctx->record('object.delete', "{$bucket}/{$key}");
         $this->ctx->flash->add('success', "Deleted \"{$key}\".");
-        $this->redirect($this->ctx->adminPath . '/objects?bucket=' . rawurlencode($bucket)
-            . '&prefix=' . rawurlencode($this->prefixOf($key)));
+        $this->redirect($this->objectsUrl($bucket, $this->prefixOf($key)));
+    }
+
+    /**
+     * @return array{upload_key: string, upload_key_known: bool, max_upload: int, max_object: int, file_max_size: int, quota: int, upload_max_filesize: string, post_max_size: string, client_max_bytes: int}
+     */
+    private function uploadData(): array
+    {
+        $key = Config::adminUploadKey();
+        $maxUpload = Config::maxUploadSize();
+        $maxObject = Config::maxObjectSize();
+        $fileMax = $key === '' ? 0 : Config::getFileMaxSize($key);
+
+        $limits = array_values(array_filter(
+            [$fileMax, $maxUpload, $maxObject],
+            static fn(int $value): bool => $value > 0
+        ));
+
+        return [
+            'upload_key' => $key,
+            'upload_key_known' => $key !== '' && Config::getSecretKey($key) !== null,
+            'max_upload' => $maxUpload,
+            'max_object' => $maxObject,
+            'file_max_size' => $fileMax,
+            'quota' => $key === '' ? 0 : Config::getStorageQuota($key),
+            'upload_max_filesize' => (string)ini_get('upload_max_filesize'),
+            'post_max_size' => (string)ini_get('post_max_size'),
+            'client_max_bytes' => $limits === [] ? 0 : min($limits),
+        ];
+    }
+
+    private function objectsUrl(string $bucket, string $prefix = ''): string
+    {
+        $url = $this->ctx->adminPath . '/objects?bucket=' . rawurlencode($bucket);
+        if ($prefix !== '') {
+            $url .= '&prefix=' . rawurlencode($prefix);
+        }
+
+        return $url;
     }
 
     /**

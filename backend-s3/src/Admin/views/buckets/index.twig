@@ -2,69 +2,132 @@
 
 {% block title %}Buckets{% endblock %}
 {% block page_title %}Buckets{% endblock %}
+{% block page_description %}Create buckets and inspect their storage usage.{% endblock %}
+
+{% block page_actions %}
+    <a class="btn" href="?dialog=create" data-dialog-open="bucket-create">
+        <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+        New bucket
+    </a>
+{% endblock %}
 
 {% block content %}
-    <div class="card">
-        <header>
-            <h2>Create bucket</h2>
-            <p>Bucket names follow the S3 rules: 3-63 lowercase letters, numbers, dots and hyphens.</p>
-        </header>
-        <section>
-            <form method="post" action="{{ admin_path }}/buckets/create" class="flex flex-wrap items-end gap-3">
-                {% include 'partials/csrf.twig' %}
-                <div role="group" class="field grow">
-                    <label for="bucket">Bucket name</label>
-                    <input id="bucket" name="bucket" required pattern="[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]" placeholder="my-bucket">
-                </div>
-                <button class="btn">Create</button>
-            </form>
+    {% if buckets is empty %}
+        <section class="empty">
+            <header>
+                <figure>
+                    <svg class="size-6" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                </figure>
+                <h3>No buckets yet</h3>
+                <p>Create the first bucket to start storing objects.</p>
+            </header>
+            <footer>
+                <a class="btn" href="?dialog=create" data-dialog-open="bucket-create">New bucket</a>
+            </footer>
         </section>
-    </div>
-
-    <div class="card">
-        <header>
-            <h2>All buckets</h2>
-            <p>{{ buckets|length }} bucket(s).</p>
-        </header>
-        <section>
-            {% if buckets is empty %}
-                <p class="text-muted-foreground text-sm">No buckets yet. Create the first one above.</p>
-            {% else %}
-                <div class="table-container">
-                    <table class="table">
-                        <thead>
-                        <tr><th>Bucket</th><th>Objects</th><th>Bytes</th><th>Pending</th><th class="text-end">Actions</th></tr>
-                        </thead>
-                        <tbody>
-                        {% for bucket in buckets %}
-                            <tr>
-                                <td><a href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">{{ bucket.name }}</a></td>
-                                <td>{{ bucket.objects }}</td>
-                                <td>{{ bucket.bytes|bytes }}</td>
-                                <td>{{ bucket.pending_parts }} ({{ bucket.pending_bytes|bytes }})</td>
-                                <td>
-                                    <div class="flex items-center justify-end gap-2">
-                                        <a class="btn" data-variant="outline" data-size="sm" href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">Browse</a>
-                                        <details>
-                                            <summary class="btn" data-variant="destructive" data-size="sm">Delete</summary>
-                                            <form method="post" action="{{ admin_path }}/buckets/delete" class="mt-2 space-y-2" data-confirm="Delete bucket {{ bucket.name }}? This cannot be undone.">
-                                                {% include 'partials/csrf.twig' %}
-                                                <input type="hidden" name="bucket" value="{{ bucket.name }}">
-                                                <div role="group" class="field">
-                                                    <label for="confirm-{{ loop.index }}">Type the bucket name</label>
-                                                    <input id="confirm-{{ loop.index }}" name="confirm" required>
-                                                </div>
-                                                <button class="btn" data-variant="destructive" data-size="sm">Confirm delete</button>
-                                            </form>
-                                        </details>
+    {% else %}
+        <div class="table-container">
+            <table class="table">
+                <thead>
+                <tr><th>Bucket</th><th>Objects</th><th>Bytes</th><th>Pending</th><th class="text-end">Actions</th></tr>
+                </thead>
+                <tbody>
+                {% for bucket in buckets %}
+                    <tr>
+                        <td>
+                            <a class="font-medium" href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">{{ bucket.name }}</a>
+                        </td>
+                        <td class="tabular-nums">{{ bucket.objects }}</td>
+                        <td class="tabular-nums">{{ bucket.bytes|bytes }}</td>
+                        <td class="tabular-nums">{{ bucket.pending_parts }} ({{ bucket.pending_bytes|bytes }})</td>
+                        <td>
+                            <div class="dropdown-menu ml-auto">
+                                <button type="button" class="btn" data-variant="ghost" data-size="icon-sm"
+                                        id="bucket-actions-{{ loop.index }}-trigger"
+                                        aria-haspopup="menu" aria-expanded="false"
+                                        aria-controls="bucket-actions-{{ loop.index }}" aria-label="Actions for {{ bucket.name }}">
+                                    <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                                </button>
+                                <div data-popover aria-hidden="true" data-align="end">
+                                    <div role="menu" id="bucket-actions-{{ loop.index }}" aria-labelledby="bucket-actions-{{ loop.index }}-trigger">
+                                        <a role="menuitem" href="{{ admin_path }}/objects?bucket={{ bucket.name|url_encode }}">
+                                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                                            Browse objects
+                                        </a>
+                                        <hr role="separator">
+                                        <div role="menuitem" data-variant="destructive"
+                                             data-dialog-open="bucket-delete"
+                                             data-bucket="{{ bucket.name }}">
+                                            <svg class="size-4" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                                            Delete bucket
+                                        </div>
                                     </div>
-                                </td>
-                            </tr>
-                        {% endfor %}
-                        </tbody>
-                    </table>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% endif %}
+
+    {% embed 'partials/dialog.twig' with {
+        id: 'bucket-create',
+        title: 'New bucket',
+        description: 'Bucket names follow the S3 rules: 3-63 lowercase letters, numbers, dots and hyphens.',
+        auto: dialog == 'create',
+        size: 'md'
+    } %}
+        {% block body %}
+            {% include 'partials/form_alert.twig' %}
+            <form method="post" action="{{ admin_path }}/buckets/create" id="bucket-create-form" class="space-y-4">
+                {% include 'partials/csrf.twig' %}
+                {% set err = form_errors.bucket ?? null %}
+                <div role="group" class="field" {% if err %}data-invalid{% endif %}>
+                    <label for="bucket-name">Bucket name</label>
+                    <input class="input" id="bucket-name" name="bucket"
+                           value="{{ form_old.bucket ?? '' }}"
+                           placeholder="my-bucket" autocomplete="off" required
+                           pattern="[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]"
+                           data-error-required="Enter a bucket name."
+                           data-error-pattern="Use 3-63 lowercase letters, numbers, dots or hyphens."
+                           {% if err %}aria-invalid="true" aria-describedby="bucket-name-error"{% endif %}>
+                    {% if err %}
+                        <p id="bucket-name-error" role="alert">{{ err }}</p>
+                    {% else %}
+                        <p>Lowercase only. Dots and hyphens are allowed, but not at the edges.</p>
+                    {% endif %}
                 </div>
-            {% endif %}
-        </section>
-    </div>
+            </form>
+        {% endblock %}
+        {% block footer %}
+            <button type="button" class="btn" data-variant="outline" data-dialog-close>Cancel</button>
+            <button class="btn" form="bucket-create-form">Create bucket</button>
+        {% endblock %}
+    {% endembed %}
+
+    {% embed 'partials/alert_dialog.twig' with {
+        id: 'bucket-delete',
+        title: 'Delete bucket?',
+        description: 'This action cannot be undone. Only empty buckets can be deleted.'
+    } %}
+        {% block figure %}
+            <figure>
+                <svg class="size-5" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            </figure>
+        {% endblock %}
+        {% block body %}
+            <form method="post" action="{{ admin_path }}/buckets/delete" id="bucket-delete-form">
+                {% include 'partials/csrf.twig' %}
+                <input type="hidden" name="bucket" data-fill="bucket">
+            </form>
+            <p class="text-sm text-muted-foreground">
+                Bucket <code class="font-mono font-medium" data-fill-text="bucket"></code> will be removed permanently.
+            </p>
+        {% endblock %}
+        {% block actions %}
+            <button class="btn" data-variant="destructive" form="bucket-delete-form">Delete bucket</button>
+        {% endblock %}
+    {% endembed %}
 {% endblock %}

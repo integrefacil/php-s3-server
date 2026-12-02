@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace S3Gateway\Admin\Controllers;
 
-use S3Gateway\Admin\HttpError;
-
 final class BucketAdminController extends Controller
 {
     public function index(): void
@@ -41,10 +39,24 @@ final class BucketAdminController extends Controller
         }
         $this->requirePost();
 
-        $bucket = (string)$this->post('bucket', '');
+        $bucket = trim((string)$this->post('bucket', ''));
+        $errors = [];
 
-        if (!$this->ctx->storage->createBucket($bucket)) {
-            throw new HttpError(422, 'Invalid bucket name, or the bucket already exists.');
+        if ($bucket === '' || !$this->ctx->storage->getPathResolver()->isValidBucketName($bucket)) {
+            $errors['bucket'] = 'Use 3-63 lowercase letters, numbers, dots or hyphens.';
+        } elseif ($this->ctx->storage->bucketExists($bucket)) {
+            $errors['bucket'] = 'A bucket with this name already exists.';
+        } elseif (!$this->ctx->storage->createBucket($bucket)) {
+            $errors['bucket'] = 'The bucket could not be created.';
+        }
+
+        if ($errors !== []) {
+            $this->backWithErrors(
+                $this->ctx->adminPath . '/buckets?dialog=create',
+                $errors,
+                ['bucket' => $bucket]
+            );
+            return;
         }
 
         $this->ctx->record('bucket.create', $bucket);
@@ -60,14 +72,11 @@ final class BucketAdminController extends Controller
         $this->requirePost();
 
         $bucket = (string)$this->post('bucket', '');
-        $confirmation = (string)$this->post('confirm', '');
-
-        if ($confirmation !== $bucket) {
-            throw new HttpError(422, 'Type the bucket name exactly to confirm deletion.');
-        }
 
         if (!$this->ctx->storage->deleteBucket($bucket)) {
-            throw new HttpError(409, "Bucket \"{$bucket}\" is not empty or does not exist.");
+            $this->ctx->flash->add('error', "Bucket \"{$bucket}\" is not empty or does not exist.");
+            $this->redirect($this->ctx->adminPath . '/buckets');
+            return;
         }
 
         $this->ctx->record('bucket.delete', $bucket);
