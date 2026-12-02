@@ -63,13 +63,23 @@ Basecoat 1.3.0, style pack **Luma**, themed with the shadcn preset
 from the shadcn `dashboard-01` block: inset sidebar/content panel, header,
 gradient KPI cards, dependency-free SVG area chart and the audit table.
 `dashboard-01` is React-only, so its structure is reproduced in Twig/Basecoat
-instead of adding React, Recharts and dnd-kit to the panel. Tailwind 4.3
+instead of adding React, Recharts and dnd-kit to the panel. Every CRUD page is
+a Basecoat table; create/edit forms live in `<dialog class="dialog">` modals and
+destructive operations use `<dialog class="alert-dialog">` with a destructive
+button (Cancel + specific action, no typed confirmation, no Escape/backdrop
+dismissal). Listing mode and the audit action filter use the Basecoat
+Combobox, and row actions use the Dropdown Menu. Page content is constrained to
+`max-w-7xl`, with the title/description/actions rendered as a page header
+instead of a toolbar. Login and TOTP use a split card with the illustration
+asset on the right (hidden on small screens). Forms use the Basecoat Field error contract
+(`data-invalid`, `aria-invalid`, `<p role="alert">`) with reactive validation in
+`admin.js` and field-level errors after server-side validation. Tailwind 4.3
 compiles `admin-ui/theme.css` and `admin-ui/inset.css` into
 `assets/admin/app.css`, and both the CSS and the self-hosted Inter variable
 font are committed. Basecoat's runtime and a small
-`admin.js` (sidebar toggle, confirm dialogs, copy button) are self-hosted, so
-the CSP stays `script-src 'self'`. Twig templates use autoescaping and
-`strict_variables`.
+`admin.js` (sidebar, dialogs, combobox/dropdown dispatch, reactive validation,
+copy button) are self-hosted, so the CSP stays `script-src 'self'`. Twig
+templates use autoescaping and `strict_variables`.
 
 ## Runtime Layout
 

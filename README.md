@@ -227,7 +227,9 @@ The UI is Basecoat 1.3 (Luma) themed with the shadcn preset `b6tOz1yIk`:
 olive palette, Inter (self-hosted variable font) and the default `0.625rem`
 radius. The layout follows the shadcn `dashboard-01` block (inset sidebar,
 KPI cards with gradient, SVG area chart, audit table) ported to Twig and
-Basecoat because `dashboard-01` itself is React-only. Compiled assets live in
+Basecoat because `dashboard-01` itself is React-only. Content is capped at
+`max-w-7xl` and rendered as a page with its own header. Login and TOTP use a
+split card with a self-hosted illustration panel. Compiled assets live in
 `assets/admin/` and are served by PHP, so the panel needs no Node at runtime.
 
 Features: dashboard (KPI cards, per-bucket SVG chart, filterable audit
@@ -236,6 +238,14 @@ table), bucket create/delete, object browse/download/delete, upload attributed t
 `MAX_OBJECT_SIZE` and `MIN_FREE_SPACE`), access-key CRUD and rotation, global
 settings (limits, admin host, upload key, error log), multipart cleanup,
 usage reconciliation, audit log and optional TOTP.
+
+Every CRUD list is a Basecoat table. Create/edit forms open in Basecoat Dialog
+modals; destructive actions use the shadcn-style Alert Dialog (Cancel plus a
+destructive button, no typed confirmation and no Escape/backdrop dismissal).
+Listing mode and the audit action filter use the Basecoat Combobox, and row
+actions use the Dropdown Menu. Forms validate reactively and render errors
+below the field (`data-invalid`, `aria-invalid`, `role="alert"`), including
+field-level errors returned by the server after a redirect.
 
 Security notes:
 

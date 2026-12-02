@@ -216,14 +216,21 @@ file_max_size=10240
 界面使用 Basecoat 1.3（Luma）并套用 shadcn preset `b6tOz1yIk`：olive 配色、
 自托管 Inter 可变字体和默认 `0.625rem` 圆角。布局参考 shadcn 的
 `dashboard-01` block（inset 侧边栏、渐变 KPI 卡片、SVG 面积图和审计表格），
-但用 Twig + Basecoat 复刻，因为 `dashboard-01` 本身仅支持 React。编译后的资源
-位于 `assets/admin/`，由 PHP 直接提供，运行时不需要 Node。
+但用 Twig + Basecoat 复刻，因为 `dashboard-01` 本身仅支持 React。内容宽度限制为
+`max-w-7xl`，并使用独立的页面标题栏。登录和 TOTP 使用带自托管插图面板的分栏卡片。
+编译后的资源位于 `assets/admin/`，由 PHP 直接提供，运行时不需要 Node。
 
 功能：仪表盘（KPI 卡片、按 bucket 的 SVG 图表、可筛选审计表格）、bucket 创建/删除、对象
 浏览/下载/删除、按 `ADMIN_UPLOAD_KEY` 计量并遵守该密钥配额（`file_max_size`、
 `MAX_OBJECT_SIZE`、`MIN_FREE_SPACE`）的上传、访问密钥增删改与轮换、全局配置
 （限制、admin host、上传密钥、错误日志）、multipart 清理、用量重建、审计日志
 和可选 TOTP。
+
+所有 CRUD 列表都是 Basecoat 表格；新建/编辑表单在 Basecoat Dialog 模态框中打开。
+删除等破坏性操作使用 shadcn 风格的 Alert Dialog（Cancel + destructive 按钮，不要求
+输入名称，Esc 和点击遮罩不会关闭）。列表模式和审计操作筛选使用 Basecoat Combobox，
+行操作使用 Dropdown Menu。表单采用响应式校验，错误显示在字段下方（`data-invalid`、
+`aria-invalid`、`role="alert"`），服务端校验失败后也会按字段回显。
 
 安全要点：
 
